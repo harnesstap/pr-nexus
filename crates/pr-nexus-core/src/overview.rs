@@ -407,20 +407,45 @@ pub fn set_draft(
     draft: bool,
 ) -> Result<PrOverview, CoreError> {
     provider.set_draft(pr, draft)?;
+    let current = record_draft(store, provider, pr, draft);
+    refresh(store, provider, &current).or_else(|err| {
+        let mut overview = cached(store, pr.id)?.ok_or(err)?;
+        overview.is_draft = draft;
+        Ok(overview)
+    })
+}
+
+/// Marks the pull request ready for review and records it, like
+/// [`set_draft`], for a caller that wants no overview back. Once GitHub has
+/// accepted the change, a failed overview read is not an error: the write
+/// happened, and the next read of the detail view catches up.
+pub fn mark_ready(
+    store: &Store,
+    provider: &dyn VcsProvider,
+    pr: &PullRequest,
+) -> Result<(), CoreError> {
+    provider.set_draft(pr, false)?;
+    let current = record_draft(store, provider, pr, false);
+    let _ = refresh(store, provider, &current);
+    Ok(())
+}
+
+/// The draft change already happened. A failed status read must not turn it
+/// into an error or leave the stored flag behind.
+fn record_draft(
+    store: &Store,
+    provider: &dyn VcsProvider,
+    pr: &PullRequest,
+    draft: bool,
+) -> PullRequest {
     let mut current = pr.clone();
-    // The draft change already happened. A failed status read must not
-    // turn it into an error or leave the stored flag behind.
     if let Ok(statuses) = provider.pull_request_status(std::slice::from_ref(&pr.remote)) {
         apply_ready_status(&mut current, draft, &statuses);
     } else {
         current.is_draft = draft;
     }
     let _ = store.update_pull_request_gate(&current);
-    refresh(store, provider, &current).or_else(|err| {
-        let mut overview = cached(store, pr.id)?.ok_or(err)?;
-        overview.is_draft = draft;
-        Ok(overview)
-    })
+    current
 }
 
 /// Writes `draft` onto `pr`, then the matching status when GitHub returned one.

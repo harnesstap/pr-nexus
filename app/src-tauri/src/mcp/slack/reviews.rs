@@ -191,6 +191,7 @@ fn request_reviews(state: &AppState, arguments: JsonObject) -> Result<Value, App
         channel_moves: Vec::new(),
         skipped_channels: Vec::new(),
         notes: Vec::new(),
+        mark_ready: false,
     };
     let mut preview = bulk::preview(state, &request)?;
     let mut skipped = skips(&preview);

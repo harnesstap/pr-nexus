@@ -10,6 +10,7 @@ import { Tooltip } from "../Tooltip";
 import { BULK_CONCURRENCY, mapLimit } from "../mapLimit";
 import type { Toast } from "../list/model";
 import { CopyMessageButton } from "./CopyMessageButton";
+import { noteMarkedReady } from "./readyOnSend";
 
 /** A typed id has no workspace until Slack names it. Match the card it became. */
 function sameTarget(left: { workspace: string; channel_id: string }, right: { workspace: string; channel_id: string }): boolean {
@@ -261,10 +262,13 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
     setError(null);
     try {
       await saveChosenChannels(api, preview, groupChannels, saveFor);
+      // Drafts that are about to be posted are marked ready by the send itself (§7.9).
       const done = await api.sendBulk(
-        request(),
+        { ...request(), mark_ready: toMark.length > 0 },
         preview.cards.map((card) => card.fingerprint),
       );
+      setReadied((current) => [...current, ...done.marked_ready]);
+      noteMarkedReady(done.marked_ready, onReady);
       setResult(done);
       onSent(done);
     } catch (err) {
@@ -322,7 +326,10 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
   }
 
   const drafts = (preview?.pr_warnings ?? []).filter((warning) => warning.kind === "draft" && !readied.includes(warning.pr_id));
-  const isDraft = (id: number) => drafts.some((warning) => warning.pr_id === id);
+  const onCards = new Set(preview?.cards.flatMap((card) => card.messages.flatMap((message) => message.prs.map((pr) => pr.pr_id))) ?? []);
+  /** Drafts on a card: the send marks these ready first. A draft that is skipped stays one. */
+  const toMark = drafts.filter((warning) => onCards.has(warning.pr_id));
+  const isDraft = (id: number) => toMark.some((warning) => warning.pr_id === id);
   const messageCount = preview?.cards.reduce((sum, card) => sum + card.messages.length, 0) ?? 0;
   const unsigned = preview?.cards.filter((card) => !card.signed_in) ?? [];
   const failedCount = result?.results.filter((item) => item.outcome === "failed").length ?? 0;
@@ -372,8 +379,7 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
             {preview && <CheckNotes warnings={preview.pr_warnings} />}
             {drafts.length > 0 && (
               <DraftWarning busy={marking} onMarkReady={() => void markAllReady()} action={drafts.length === 1 ? "Mark ready for review" : "Mark all ready"}>
-                {drafts.length === 1 ? "1" : drafts.length} of {ids.length} PRs {drafts.length === 1 ? "is" : "are"} still {drafts.length === 1 ? "a draft" : "drafts"}:{" "}
-                {drafts.map((warning) => `#${warning.number}`).join(", ")}. Reviewers may skip {drafts.length === 1 ? "it" : "them"}.
+                {draftNote(drafts, toMark)}
               </DraftWarning>
             )}
             {loading && <p className="mt-4 text-slate-400">Planning messages…</p>}
@@ -532,7 +538,7 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
                 disabled={!preview || naming || messageCount === 0 || unsigned.length > 0 || sending || marking}
                 onClick={() => void send()}
               >
-                {sending ? "Sending…" : `Send ${messageCount} message${messageCount === 1 ? "" : "s"}${drafts.length > 0 ? " anyway" : ""}`}
+                {sending ? "Sending…" : `${toMark.length > 0 ? "Mark ready & send" : "Send"} ${messageCount} message${messageCount === 1 ? "" : "s"}`}
               </button>
             </>
           )}
@@ -542,11 +548,23 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
   );
 }
 
+const numbers = (list: { number: number }[]) => list.map((item) => `#${item.number}`).join(", ");
+
+/** What the draft note says: which drafts the send marks ready first, and which stay drafts (they are skipped). */
+function draftNote(drafts: { number: number }[], toMark: { number: number }[]): string {
+  const many = drafts.length > 1;
+  const first = `${numbers(drafts)} ${many ? "are drafts" : "is a draft"}.`;
+  if (toMark.length === 0) {
+    return `${first} Reviewers may skip ${many ? "them" : "it"}.`;
+  }
+  return `${first} Sending marks ${toMark.length === drafts.length ? (many ? "them" : "it") : numbers(toMark)} ready for review first.`;
+}
+
 /** The detail panel's "Draft" pill, small, beside a PR number. */
 function DraftBadge() {
   return (
     <span data-testid="draft-badge" className="ml-1 rounded-full bg-slate-700/60 px-1.5 py-px text-[10px] font-medium text-slate-300 ring-1 ring-slate-500/40">
-      Draft
+      Will be marked ready
     </span>
   );
 }

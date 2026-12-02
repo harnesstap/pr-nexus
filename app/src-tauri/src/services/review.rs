@@ -118,6 +118,40 @@ pub fn send(
     note: Option<&str>,
     previewed: Option<&str>,
 ) -> Result<SlackIndicator, AppError> {
+    let options = SendOptions {
+        note,
+        previewed,
+        mark_ready: false,
+    };
+    send_with(state, chats, &bulk::LiveVcs, pr_id, target, teams, options)
+}
+
+/// What a send adds to the plan: the sender's note, the action the preview
+/// showed, and whether a draft is marked ready for review first.
+#[derive(Clone, Copy, Default)]
+pub struct SendOptions<'a> {
+    pub note: Option<&'a str>,
+    pub previewed: Option<&'a str>,
+    /// A draft PR is marked ready for review right before its message goes
+    /// out (§7.7). If GitHub refuses, nothing is sent.
+    pub mark_ready: bool,
+}
+
+/// [`send`] with [`SendOptions`], marking through `vcs`.
+pub fn send_with(
+    state: &AppState,
+    chats: &dyn ChatSource,
+    vcs: &dyn bulk::VcsSource,
+    pr_id: i64,
+    target: ReviewTarget,
+    teams: &[String],
+    options: SendOptions<'_>,
+) -> Result<SlackIndicator, AppError> {
+    let SendOptions {
+        note,
+        previewed,
+        mark_ready,
+    } = options;
     let pr = load_pr(&state.store, pr_id)?;
     recheck(state, &pr)?;
     let mut target = validate_target(target)?;
@@ -134,13 +168,52 @@ pub fn send(
             "This review request changed since the preview; nothing was sent. Preview again.",
         ));
     }
+    let flipped = mark_ready && pr.is_draft;
+    if flipped {
+        let marked = vcs
+            .vcs(state)
+            .and_then(|provider| bulk::mark_ready_for_send(state, provider.as_ref(), &pr));
+        match marked {
+            Ok(()) => crate::state::note_list_changed(state),
+            Err(err) => {
+                return Err(AppError::new(
+                    &err.kind,
+                    format!(
+                        "Couldn't mark #{} ready for review: {}. Nothing was sent.",
+                        pr.number, err.message
+                    ),
+                ));
+            }
+        }
+    }
+    let sent = post(state, chats, &pr, plan, teams);
+    match sent {
+        Err(mut err) if flipped => {
+            err.message = format!(
+                "{} #{} was marked ready for review.",
+                err.message, pr.number
+            );
+            Err(err)
+        }
+        other => other,
+    }
+}
+
+/// Posts `plan` for `pr`: the part of [`send_with`] after the checks.
+fn post(
+    state: &AppState,
+    chats: &dyn ChatSource,
+    pr: &PullRequest,
+    plan: lifecycle::Plan,
+    teams: &[String],
+) -> Result<SlackIndicator, AppError> {
     let teams_json = serde_json::to_string(teams).unwrap_or_else(|_| "[]".into());
     let mut send = |chat: &dyn ChatProvider, target: &Target| {
         let plan = lifecycle::Plan {
             target: target.clone(),
             ..plan.clone()
         };
-        let sent = lifecycle::send(&state.store, chat, &pr, &plan, &teams_json, Utc::now());
+        let sent = lifecycle::send(&state.store, chat, pr, &plan, &teams_json, Utc::now());
         if let Err(CoreError::Provider(ProviderError::Unauthorized(_))) = &sent {
             mark_rejected(state, chat.account_id().0);
         }

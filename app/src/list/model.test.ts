@@ -182,7 +182,7 @@ test("dragging a selected row carries the selection", () => {
 
 test("bulk toast counts outcomes and drops zero counts", () => {
   const outcome = (value: "sent" | "skipped" | "failed") => ({ outcome: value }) as BulkResult["results"][number];
-  const done = (...values: ("sent" | "skipped" | "failed")[]) => ({ batch_id: "b", results: values.map(outcome), indicators: [] });
+  const done = (...values: ("sent" | "skipped" | "failed")[]) => ({ batch_id: "b", results: values.map(outcome), indicators: [], marked_ready: [] });
   expect(bulkToast(done("sent", "sent", "failed"))).toBe("Slack: 2 sent · 1 failed");
   expect(bulkToast(done("skipped"))).toBe("Slack: 1 skipped");
   expect(bulkToast(done())).toBe("Slack: nothing sent");

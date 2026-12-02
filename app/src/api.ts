@@ -441,6 +441,8 @@ export interface BulkRequest {
   skipped_channels?: ChannelKey[];
   /** Appended to each message that includes the pull request. Blank notes are ignored. */
   notes?: { pr_id: number; text: string }[];
+  /** Mark draft PRs ready for review just before their messages are posted. */
+  mark_ready?: boolean;
 }
 
 export interface GroupChannelChoice {
@@ -543,6 +545,8 @@ export interface BulkResult {
   batch_id: string;
   results: BulkOutcome[];
   indicators: { pr_id: number; indicator: SlackIndicator | null }[];
+  /** Drafts this send took out of draft first. */
+  marked_ready: number[];
 }
 
 export interface GithubSession {
@@ -1249,7 +1253,7 @@ export interface Api {
    * `note` is appended after a blank line; see `withNote`. `action` is what the
    * preview showed: the send refuses (`conflict`) when the plan no longer matches.
    */
-  sendReview(prId: number, target: ReviewTarget, teams: string[], note?: string, action?: string): Promise<SlackIndicator>;
+  sendReview(prId: number, target: ReviewTarget, teams: string[], note?: string, action?: string, markReady?: boolean): Promise<SlackIndicator>;
   bulkPreview(request: BulkRequest): Promise<BulkPreview>;
   sendBulk(request: BulkRequest, fingerprints: string[]): Promise<BulkResult>;
   /** Pull requests whose bump is due. Does not post. */
@@ -1466,8 +1470,8 @@ export const tauriApi: Api = {
     invoke("review_preview", { prId, target, ...(cachedNames === undefined ? {} : { cachedNames }) }),
   searchSlackTargets: (query) => invoke("slack_search_targets", { query }),
   slackChannelNames: (channels) => invoke("slack_channel_names", { channels }),
-  sendReview: (prId, target, teams, note, action) =>
-    invoke("send_review", { prId, target, teams, note: note?.trim() ? note : null, action: action ?? null }),
+  sendReview: (prId, target, teams, note, action, markReady) =>
+    invoke("send_review", { prId, target, teams, note: note?.trim() ? note : null, action: action ?? null, markReady: markReady ?? false }),
   bulkPreview: (request) => invoke("bulk_preview", { request }),
   sendBulk: (request, fingerprints) => invoke("send_bulk", { request, fingerprints }),
   dueBumps: () => invoke("due_bumps"),

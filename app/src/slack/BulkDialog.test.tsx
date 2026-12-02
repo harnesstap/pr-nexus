@@ -64,6 +64,7 @@ function fake() {
           { pr: pr(2, 43, "Fix login"), target: platform, outcome: "failed", detail: "Slack is rate limiting this channel", permalink: null },
         ],
         indicators: [{ pr_id: 1, indicator: null }],
+        marked_ready: [],
       });
     },
   } as unknown as Api;
@@ -135,17 +136,63 @@ test("titles with underscores preview as inline code with no Markdown warning", 
 
 const draft = (pr_id: number, number: number) => ({ kind: "draft" as const, pr_id, number, message: `#${number} is still a draft.` });
 
-test("drafts warn once with a count and a badge each, and can be sent anyway", async () => {
-  const { api } = fake();
+test("drafts get one note and a badge each, and the send marks them ready first", async () => {
+  const { api, calls } = fake();
   const withDrafts: Api = {
     ...api,
     bulkPreview: (request: BulkRequest) => api.bulkPreview(request).then((planned) => ({ ...planned, pr_warnings: [draft(1, 42)] })),
   };
   render(<BulkDialog api={withDrafts} prIds={[1, 2]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
   await screen.findByText("Bump #42");
-  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("1 of 2 PRs is still a draft: #42.");
+  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("#42 is a draft. Sending marks it ready for review first.");
   expect(screen.getAllByTestId("draft-badge")).toHaveLength(1);
-  expect(screen.getByRole("button", { name: "Send 2 messages anyway" })).toBeEnabled();
+  expect(screen.getAllByTestId("draft-badge")[0]).toHaveTextContent("Will be marked ready");
+  fireEvent.click(screen.getByRole("button", { name: "Mark ready & send 2 messages" }));
+  await screen.findByText("Bumped in the thread");
+  expect(calls.sends[0]?.[0].mark_ready).toBe(true);
+});
+
+test("a send reports the drafts it marked ready and the one GitHub refused", async () => {
+  const { api } = fake();
+  const refused = "Couldn't mark ready for review: Resource not accessible. Nothing was sent.";
+  const ready: number[] = [];
+  const done: BulkResult[] = [];
+  const withDrafts: Api = {
+    ...api,
+    bulkPreview: (request: BulkRequest) => api.bulkPreview(request).then((planned) => ({ ...planned, pr_warnings: [draft(1, 42), draft(2, 43)] })),
+    sendBulk: () =>
+      Promise.resolve({
+        batch_id: "bulk-2",
+        results: [
+          { pr: pr(2, 43, "Fix login"), target: platform, outcome: "failed", detail: refused, permalink: null },
+          { pr: pr(1, 42, "Add passkeys"), target: platform, outcome: "sent", detail: "Requested in a new message", permalink: null },
+        ],
+        indicators: [],
+        marked_ready: [1],
+      }),
+  };
+  render(<BulkDialog api={withDrafts} prIds={[1, 2]} onClose={() => undefined} onSent={(item) => done.push(item)} onOpen={() => undefined} onReady={(id) => ready.push(id)} />);
+  await screen.findByText("Bump #42");
+  fireEvent.click(screen.getByRole("button", { name: "Mark ready & send 2 messages" }));
+  expect(await screen.findByText(refused)).toBeInTheDocument();
+  expect(ready).toEqual([1]);
+  expect(done).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Retry failed" })).toBeInTheDocument();
+});
+
+test("a draft that is skipped is not promised a mark-ready", async () => {
+  const { api, calls } = fake();
+  const withDrafts: Api = {
+    ...api,
+    bulkPreview: (request: BulkRequest) => api.bulkPreview(request).then((planned) => ({ ...planned, pr_warnings: [draft(3, 44)] })),
+  };
+  render(<BulkDialog api={withDrafts} prIds={[1, 2, 3]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  await screen.findByText("Bump #42");
+  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("#44 is a draft. Reviewers may skip it.");
+  expect(screen.queryByTestId("draft-badge")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Send 2 messages" }));
+  await screen.findByText("Bumped in the thread");
+  expect(calls.sends[0]?.[0].mark_ready).toBe(false);
 });
 
 test("no drafts, no warning", async () => {
@@ -170,7 +217,7 @@ test("Mark all ready takes every draft out of draft and clears the warning", asy
   };
   render(<BulkDialog api={withDrafts} prIds={[1, 2]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} onReady={(id) => ready.push(id)} />);
   await screen.findByText("Bump #42");
-  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("2 of 2 PRs are still drafts: #42, #43.");
+  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("#42, #43 are drafts. Sending marks them ready for review first.");
   fireEvent.click(screen.getByRole("button", { name: "Mark all ready" }));
   await waitFor(() => expect(screen.queryByRole("note", { name: "Draft warning" })).not.toBeInTheDocument());
   expect(flipped).toEqual([[1, false], [2, false]]);
