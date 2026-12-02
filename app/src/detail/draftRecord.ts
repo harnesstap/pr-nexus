@@ -155,6 +155,11 @@ export function settleDraftFlip(
   return true;
 }
 
+/** A Slack send marked the PR ready for review on the backend: same fact as a settled `setPrDraft(id, false)`. */
+export function recordMarkedReady(prId: number): void {
+  settleDraftFlip(prId, beginDraftFlip(prId, false), { ok: true, isDraft: false, fetchedAt: null });
+}
+
 /** Settle from a `setPrDraft` result. `{}` still counts as the requested flag. */
 export function settleDraftCall(prId: number, observed: number, value: unknown, requested: boolean): boolean {
   const overview = overviewOf(value);

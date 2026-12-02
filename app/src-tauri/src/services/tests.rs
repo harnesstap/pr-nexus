@@ -1474,6 +1474,10 @@ struct CountingGithub {
     clients: AtomicUsize,
     delay: Duration,
     calls: Concurrency,
+    /// PR numbers `set_draft` was asked to touch, in order.
+    marked: Mutex<Vec<u64>>,
+    /// PR numbers GitHub refuses to mark ready.
+    refuse_ready: Mutex<Vec<u64>>,
 }
 
 struct CountingClient(Arc<CountingGithub>);
@@ -1525,6 +1529,16 @@ impl VcsProvider for CountingClient {
         teams: &[TeamRef],
     ) -> Result<(), ProviderError> {
         crate::demo::DemoProvider.request_team_review(pr, teams)
+    }
+    fn set_draft(&self, pr: &PullRequest, draft: bool) -> Result<(), ProviderError> {
+        assert!(!draft, "the Slack flow only marks ready");
+        self.0.marked.lock().unwrap().push(pr.number);
+        if self.0.refuse_ready.lock().unwrap().contains(&pr.number) {
+            return Err(ProviderError::Forbidden(
+                "Resource not accessible by integration".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -2043,4 +2057,331 @@ fn single_send_refuses_an_action_other_than_the_preview() {
     let posts = slack.posts.lock().unwrap();
     assert_eq!(posts.len(), 1, "the stale preview posts nothing");
     assert_eq!(posts[0].2, shown.text);
+}
+
+fn draft_all(state: &AppState, numbers: &[u64]) -> Vec<i64> {
+    numbers
+        .iter()
+        .map(|&number| {
+            let id = pr_id(state, number);
+            state
+                .store
+                .set_pull_request_draft(pr_nexus_core::domain::PrId(id), true)
+                .unwrap();
+            id
+        })
+        .collect()
+}
+
+fn is_draft(state: &AppState, id: i64) -> bool {
+    crate::slack::load_pr(&state.store, id).unwrap().is_draft
+}
+
+fn one_channel_request(ids: &[i64], mark_ready: bool) -> BulkRequest {
+    serde_json::from_value(serde_json::json!({
+        "pr_ids": ids,
+        "target": channel_json(),
+        "mark_ready": mark_ready,
+    }))
+    .unwrap()
+}
+
+/// A draft goes out in one step: marked ready on GitHub, then posted. The
+/// row follows, and the result says which PRs were marked.
+#[test]
+fn bulk_send_marks_drafts_ready_then_posts() {
+    let fx = fixture("ready-then-send");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let ids = draft_all(state, &[1]);
+    let request = one_channel_request(&ids, true);
+
+    let preview = bulk::preview_with(state, &slack, &github, &request).unwrap();
+    assert_eq!(
+        preview.pr_warnings.len(),
+        1,
+        "the preview still tags the draft"
+    );
+    assert!(
+        github.marked.lock().unwrap().is_empty(),
+        "a preview writes nothing"
+    );
+    let fingerprints: Vec<String> = preview
+        .cards
+        .iter()
+        .map(|c| c.fingerprint.clone())
+        .collect();
+    let result = bulk::send_with_vcs(state, &slack, &github, &request, &fingerprints).unwrap();
+
+    assert_eq!(*github.marked.lock().unwrap(), [1]);
+    assert_eq!(result.marked_ready, ids);
+    assert!(
+        result.results.iter().all(|r| r.outcome == "sent"),
+        "{:?}",
+        result.results.iter().map(|r| &r.detail).collect::<Vec<_>>()
+    );
+    assert_eq!(slack.posts.lock().unwrap().len(), 1);
+    assert!(!is_draft(state, ids[0]));
+}
+
+/// Without the flag (agents, older callers) a draft is posted as before and
+/// GitHub is not written to.
+#[test]
+fn bulk_send_without_the_flag_leaves_drafts_alone() {
+    let fx = fixture("no-ready-flag");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let ids = draft_all(state, &[1]);
+    let request = one_channel_request(&ids, false);
+    let preview = bulk::preview_with(state, &slack, &github, &request).unwrap();
+    let fingerprints: Vec<String> = preview
+        .cards
+        .iter()
+        .map(|c| c.fingerprint.clone())
+        .collect();
+    let result = bulk::send_with_vcs(state, &slack, &github, &request, &fingerprints).unwrap();
+
+    assert!(github.marked.lock().unwrap().is_empty());
+    assert!(result.marked_ready.is_empty());
+    assert_eq!(slack.posts.lock().unwrap().len(), 1);
+    assert!(is_draft(state, ids[0]));
+}
+
+/// A PR that is not a draft is never written to, and a draft whose card the
+/// user did not confirm is not marked either.
+#[test]
+fn bulk_send_only_marks_drafts_it_posts() {
+    let fx = fixture("ready-only-posted");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let ids = draft_all(state, &[1]);
+    let request = one_channel_request(&ids, true);
+
+    let stale =
+        bulk::send_with_vcs(state, &slack, &github, &request, &["stale".to_owned()]).unwrap();
+    assert!(
+        github.marked.lock().unwrap().is_empty(),
+        "an unconfirmed card is not marked"
+    );
+    assert!(stale.marked_ready.is_empty());
+    assert!(slack.posts.lock().unwrap().is_empty());
+    assert!(is_draft(state, ids[0]));
+
+    state
+        .store
+        .set_pull_request_draft(pr_nexus_core::domain::PrId(ids[0]), false)
+        .unwrap();
+    let preview = bulk::preview_with(state, &slack, &github, &request).unwrap();
+    let fingerprints: Vec<String> = preview
+        .cards
+        .iter()
+        .map(|c| c.fingerprint.clone())
+        .collect();
+    bulk::send_with_vcs(state, &slack, &github, &request, &fingerprints).unwrap();
+    assert!(
+        github.marked.lock().unwrap().is_empty(),
+        "a ready PR needs no write"
+    );
+    assert_eq!(slack.posts.lock().unwrap().len(), 1);
+}
+
+/// GitHub refuses one draft: that PR is reported failed with the reason and
+/// leaves its message; the other draft is marked and still posted.
+#[test]
+fn a_refused_mark_ready_fails_that_pr_and_the_rest_go_on() {
+    let fx = fixture("ready-refused");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    // PR 2's CI is pending in the seed; let it pass so both can be posted.
+    let mut second = crate::slack::load_pr(&state.store, pr_id(state, 2)).unwrap();
+    second.checks = pr_nexus_core::domain::ChecksState::Success;
+    state.store.update_pull_request_gate(&second).unwrap();
+    let ids = draft_all(state, &[1, 2]);
+    let request = one_channel_request(&ids, true);
+    let preview = bulk::preview_with(state, &slack, &github, &request).unwrap();
+    let posted: Vec<u64> = preview
+        .cards
+        .iter()
+        .flat_map(|card| {
+            card.messages
+                .iter()
+                .flat_map(|m| m.prs.iter().map(|pr| pr.number))
+        })
+        .collect();
+    assert_eq!(
+        posted.len(),
+        2,
+        "both drafts are in the message: {:?}",
+        preview
+            .skipped
+            .iter()
+            .map(|s| &s.detail)
+            .collect::<Vec<_>>()
+    );
+    let refused = posted[0];
+    let kept = posted[1];
+    let title_of = |number: u64| {
+        preview
+            .cards
+            .iter()
+            .flat_map(|card| card.messages.iter().flat_map(|m| m.prs.iter()))
+            .find(|pr| pr.number == number)
+            .unwrap()
+            .title
+            .clone()
+    };
+    github.refuse_ready.lock().unwrap().push(refused);
+    let fingerprints: Vec<String> = preview
+        .cards
+        .iter()
+        .map(|c| c.fingerprint.clone())
+        .collect();
+    let result = bulk::send_with_vcs(state, &slack, &github, &request, &fingerprints).unwrap();
+
+    let failed: Vec<_> = result
+        .results
+        .iter()
+        .filter(|r| r.outcome == "failed")
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].pr.number, refused);
+    assert!(
+        failed[0]
+            .detail
+            .starts_with("Couldn't mark ready for review: "),
+        "{}",
+        failed[0].detail
+    );
+    assert!(
+        failed[0].detail.contains("Resource not accessible"),
+        "{}",
+        failed[0].detail
+    );
+    assert!(
+        failed[0].detail.ends_with("Nothing was sent."),
+        "{}",
+        failed[0].detail
+    );
+    assert_eq!(failed[0].target.as_ref().unwrap().channel_id, "C0ACME0001");
+    let sent: Vec<_> = result
+        .results
+        .iter()
+        .filter(|r| r.outcome == "sent")
+        .collect();
+    assert_eq!(
+        sent.len(),
+        1,
+        "{:?}",
+        result
+            .results
+            .iter()
+            .map(|r| (&r.outcome, &r.detail))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(sent[0].pr.number, kept);
+    assert_eq!(result.marked_ready, [pr_id(state, kept)]);
+
+    let posts = slack.posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 1, "one message, without the refused PR");
+    assert!(posts[0].2.contains(&title_of(kept)));
+    assert!(!posts[0].2.contains(&title_of(refused)));
+    assert!(is_draft(state, pr_id(state, refused)));
+    assert!(!is_draft(state, pr_id(state, kept)));
+}
+
+/// When no draft can be marked, nothing is posted at all.
+#[test]
+fn nothing_is_posted_when_every_mark_ready_is_refused() {
+    let fx = fixture("ready-all-refused");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let ids = draft_all(state, &[1]);
+    github.refuse_ready.lock().unwrap().push(1);
+    let request = one_channel_request(&ids, true);
+    let preview = bulk::preview_with(state, &slack, &github, &request).unwrap();
+    let fingerprints: Vec<String> = preview
+        .cards
+        .iter()
+        .map(|c| c.fingerprint.clone())
+        .collect();
+    let result = bulk::send_with_vcs(state, &slack, &github, &request, &fingerprints).unwrap();
+
+    assert!(slack.posts.lock().unwrap().is_empty());
+    assert!(result.marked_ready.is_empty());
+    assert!(result.results.iter().all(|r| r.outcome == "failed"));
+    assert_eq!(result.results.len(), 1);
+}
+
+/// The single-PR dialog's send: mark ready first, and a refusal posts nothing.
+#[test]
+fn single_send_marks_a_draft_ready_first_and_stops_when_refused() {
+    let fx = fixture("ready-single");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let id = draft_all(state, &[1])[0];
+    let options = review::SendOptions {
+        mark_ready: true,
+        ..review::SendOptions::default()
+    };
+
+    github.refuse_ready.lock().unwrap().push(1);
+    let err = review::send_with(state, &slack, &github, id, channel(), &[], options).unwrap_err();
+    assert!(
+        err.message
+            .starts_with("Couldn't mark #1 ready for review: "),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.ends_with("Nothing was sent."),
+        "{}",
+        err.message
+    );
+    assert!(slack.posts.lock().unwrap().is_empty());
+    assert!(is_draft(state, id));
+
+    github.refuse_ready.lock().unwrap().clear();
+    review::send_with(state, &slack, &github, id, channel(), &[], options).unwrap();
+    assert_eq!(slack.posts.lock().unwrap().len(), 1);
+    assert!(!is_draft(state, id));
+    assert_eq!(*github.marked.lock().unwrap(), [1, 1]);
+
+    // Already ready: no second write.
+    review::send_with(state, &slack, &github, id, channel(), &[], options).unwrap();
+    assert_eq!(github.marked.lock().unwrap().len(), 2);
+}
+
+/// Without the option the single send leaves a draft as it is.
+#[test]
+fn single_send_without_the_option_does_not_touch_github() {
+    let fx = fixture("ready-single-off");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let id = draft_all(state, &[1])[0];
+    review::send_with(
+        state,
+        &slack,
+        &github,
+        id,
+        channel(),
+        &[],
+        review::SendOptions::default(),
+    )
+    .unwrap();
+    assert!(github.marked.lock().unwrap().is_empty());
+    assert!(is_draft(state, id));
 }

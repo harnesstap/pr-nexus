@@ -7,6 +7,7 @@ import { plainText } from "../textInput";
 import { Tooltip } from "../Tooltip";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { DraftWarning } from "./DraftWarning";
+import { noteMarkedReady, resyncAfterFailedSend } from "./readyOnSend";
 import { Mrkdwn } from "./mrkdwn";
 import { TargetCombobox } from "./TargetCombobox";
 import { expiredSignIn } from "./workspaces";
@@ -448,7 +449,7 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
   function groupedLabel(phase: DraftPhase, label: string): string {
     switch (phase) {
       case "draft":
-        return `${label} anyway`;
+        return `Mark ready & ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
       case "marking":
       case "ready":
         return label;
@@ -561,14 +562,19 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
     setSending(true);
     setError(null);
     const posted: BulkGroup[] = [];
+    // A draft is marked ready for review by the first send (§7.7).
+    const marks = phase === "draft";
     try {
       await saveChosenChannels(api, preview, channels, saveFor);
       let last: SlackIndicator | null = null;
       for (const card of preview.cards) {
         const mine = (preview.groups ?? []).filter((group) => groupOnCard(group, card.target));
         const teams = mine.filter((group) => group.selected).map((group) => group.selected as string);
-        last = await api.sendReview(row.id, card.target, teams, note, card.messages[0]?.action);
+        last = await api.sendReview(row.id, card.target, teams, note, card.messages[0]?.action, marks);
         posted.push(...mine);
+      }
+      if (marks && last) {
+        noteMarkedReady([row.id], onReady);
       }
       if (last) {
         onSent(last);
@@ -584,6 +590,9 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
         setError(errorMessage(err));
       }
       setSending(false);
+      if (marks) {
+        void resyncAfterFailedSend(api, row.id, onReady);
+      }
     }
   }
 
@@ -599,7 +608,7 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
     <>
       {(phase === "draft" || phase === "marking") && (
         <DraftWarning busy={phase === "marking"} busyLabel="Marking ready…" onMarkReady={() => void markReady()}>
-          {phase === "marking" ? "Marking this PR ready for review…" : "This PR is still a draft. Reviewers may skip it."}
+          {phase === "marking" ? "Marking this PR ready for review…" : "This PR is a draft. Sending marks it ready for review first."}
         </DraftWarning>
       )}
       {preview && <CheckNotes warnings={preview.pr_warnings} />}

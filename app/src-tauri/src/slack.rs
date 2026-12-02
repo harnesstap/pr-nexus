@@ -1162,17 +1162,23 @@ pub async fn send_review(
     teams: Vec<String>,
     note: Option<String>,
     action: Option<String>,
+    mark_ready: Option<bool>,
 ) -> Result<SlackIndicator, AppError> {
     let state = app.inner().clone();
     blocking::run(move || {
-        review::send(
+        let options = review::SendOptions {
+            note: note.as_deref(),
+            previewed: action.as_deref(),
+            mark_ready: mark_ready.unwrap_or(false),
+        };
+        review::send_with(
             &state,
             &review::LiveChats,
+            &crate::services::bulk::LiveVcs,
             pr_id,
             target,
             &teams,
-            note.as_deref(),
-            action.as_deref(),
+            options,
         )
     })
     .await

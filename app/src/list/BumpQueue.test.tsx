@@ -44,7 +44,7 @@ function preview(channelId: string, name: string, text: string): BulkPreview {
 const shown = preview("C0ACME0001", "team-reviews", "Please take another look\n• `Migrate login`");
 
 function harness(bulkPreview: Api["bulkPreview"], extra: Partial<Api> = {}) {
-  const sendBulk = vi.fn(() => Promise.resolve({ batch_id: "bulk-1", results: [], indicators: [] }));
+  const sendBulk = vi.fn(() => Promise.resolve({ batch_id: "bulk-1", results: [], indicators: [], marked_ready: [] }));
   const snoozeBump = vi.fn(() => Promise.resolve([]));
   const api = {
     dueBumps: () => Promise.resolve([due(1, 142, "Migrate login")]),

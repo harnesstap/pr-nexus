@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import type { Toast } from "../list/model";
-import type { Api, BulkPreview, BulkRequest, ListRow, MappingRow, PrDetail, ReviewPreview, ReviewTarget, SlackIndicator, SlackWorkspace, TargetChoice } from "../api";
+import type { Api, BulkPreview, BulkRequest, ListRow, MappingRow, PrDetail, PrOverview, ReviewPreview, ReviewTarget, SlackIndicator, SlackWorkspace, TargetChoice } from "../api";
 import { beginDraftFlip, resetDraftRecords, settleDraftFlip, takeGeneration } from "../detail/draftRecord";
 import { withNote } from "./OwnerGroups";
 import { ReviewDialog } from "./ReviewDialog";
@@ -29,7 +29,7 @@ const mapped: TargetChoice = {
 };
 
 function fake(overrides: Partial<Api> = {}) {
-  const calls = { targets: [] as string[][], sent: [] as [ReviewTarget, string[]][], notes: [] as (string | undefined)[], order: [] as string[] };
+  const calls = { targets: [] as string[][], sent: [] as [ReviewTarget, string[]][], notes: [] as (string | undefined)[], order: [] as string[], marks: [] as (boolean | undefined)[] };
   const api = {
     prDetail: () => Promise.resolve(detail),
     slackWorkspaces: () => Promise.resolve([{ id: 3, team_name: "Acme", domain: "acme", user_name: "ada", signed_in: true, needs_sign_in: false, team_id: "T0ACME0001", enabled: true, priority: 0 }]),
@@ -49,9 +49,10 @@ function fake(overrides: Partial<Api> = {}) {
         permalink: null,
         broadcast: true,
       }),
-    sendReview: (_id: number, target: ReviewTarget, teams: string[], note?: string): Promise<SlackIndicator> => {
+    sendReview: (_id: number, target: ReviewTarget, teams: string[], note?: string, _action?: string, markReady?: boolean): Promise<SlackIndicator> => {
       calls.sent.push([target, teams]);
       calls.notes.push(note);
+      calls.marks.push(markReady);
       calls.order.push("send");
       return Promise.resolve({
         requested_at: "2026-10-26T12:00:00Z",
@@ -276,15 +277,53 @@ test("a newly picked target whose preview fails cannot send to the previous chan
 
 const draftRow = { ...row, state: "open", is_draft: true } as ListRow;
 
-test("a draft PR warns at the top and can still be sent", async () => {
+test("a draft PR is marked ready by the send itself, in one step", async () => {
   const { api, calls } = fake();
+  const sent: SlackIndicator[] = [];
+  const ready: number[] = [];
+  render(<ReviewDialog api={api} row={draftRow} onClose={() => undefined} onOpen={() => undefined} onSent={(item) => sent.push(item)} onReady={(id) => ready.push(id)} />);
+  await screen.findByLabelText("Message preview");
+  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is a draft. Sending marks it ready for review first.");
+  fireEvent.click(screen.getByRole("button", { name: "Mark ready & send" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(calls.order).toEqual(["send"]);
+  expect(calls.marks).toEqual([true]);
+  expect(ready).toEqual([row.id]);
+});
+
+test("a send that cannot mark the draft ready shows the error and leaves the draft note", async () => {
+  const refused = "Couldn't mark #42 ready for review: Resource not accessible. Nothing was sent.";
+  const { api } = fake({ sendReview: () => Promise.reject({ kind: "forbidden", message: refused }) });
   const sent: SlackIndicator[] = [];
   render(<ReviewDialog api={api} row={draftRow} onClose={() => undefined} onOpen={() => undefined} onSent={(item) => sent.push(item)} />);
   await screen.findByLabelText("Message preview");
-  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is still a draft. Reviewers may skip it.");
-  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-  await waitFor(() => expect(sent).toHaveLength(1));
-  expect(calls.order).toEqual(["send"]);
+  fireEvent.click(screen.getByRole("button", { name: "Mark ready & send" }));
+  expect(await screen.findByText(refused)).toBeInTheDocument();
+  expect(sent).toHaveLength(0);
+  expect(screen.getByRole("note", { name: "Draft warning" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Mark ready & send" })).toBeEnabled();
+});
+
+test("a Slack error after the draft was marked ready drops the draft note", async () => {
+  const { api } = fake({
+    sendReview: () => Promise.reject({ kind: "slack", message: "channel_not_found. #42 was marked ready for review." }),
+    prOverview: () => Promise.resolve({ is_draft: false, fetched_at: "2999-01-01T00:00:00Z", state: "open" } as unknown as PrOverview),
+  });
+  render(<ReviewDialog api={api} row={{ ...draftRow, id: 91 }} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
+  await screen.findByLabelText("Message preview");
+  fireEvent.click(screen.getByRole("button", { name: "Mark ready & send" }));
+  expect(await screen.findByText(/#42 was marked ready for review/)).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole("note", { name: "Draft warning" })).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
+});
+
+test("a ready PR is sent without asking to mark it", async () => {
+  const { api, calls } = fake();
+  render(<ReviewDialog api={api} row={row} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
+  await screen.findByLabelText("Message preview");
+  fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+  await waitFor(() => expect(calls.marks).toHaveLength(1));
+  expect(calls.marks).toEqual([false]);
 });
 
 test("a ready PR shows no draft warning", async () => {
@@ -362,7 +401,7 @@ test("if marking ready fails, the warning stays and nothing is sent", async () =
   await screen.findByLabelText("Message preview");
   fireEvent.click(screen.getByRole("button", { name: "Mark ready for review" }));
   expect(await screen.findByText(/Couldn't mark it ready for review: no access/)).toBeInTheDocument();
-  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is still a draft. Reviewers may skip it.");
+  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is a draft. Sending marks it ready for review first.");
   expect(calls.sent).toEqual([]);
 });
 
@@ -399,10 +438,10 @@ test("Mark ready in the banner waits on the call, then clears the warning and th
     setPrDraft: () => flip.promise,
   });
   render(<ReviewDialog api={api} row={draftRow} onClose={() => undefined} onOpen={() => undefined} onReady={() => undefined} onSent={() => undefined} />);
-  expect(await screen.findByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is still a draft. Reviewers may skip it.");
+  expect(await screen.findByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is a draft. Sending marks it ready for review first.");
   fireEvent.click(screen.getByRole("button", { name: "Mark ready for review" }));
   expect(await screen.findByRole("button", { name: "Marking ready…" })).toBeDisabled();
-  expect(screen.queryByText("This PR is still a draft. Reviewers may skip it.")).not.toBeInTheDocument();
+  expect(screen.queryByText("This PR is a draft. Sending marks it ready for review first.")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send request" })).toBeDisabled();
   await act(async () => {
     flip.resolve({} as Awaited<ReturnType<Api["setPrDraft"]>>);
@@ -430,7 +469,7 @@ test("mark ready from outside the dialog updates it, including a cached draft pr
   const { api } = fake();
   render(<ReviewDialog api={api} row={draftRow} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
   expect(await screen.findByRole("button", { name: "Marking ready…" })).toBeDisabled();
-  expect(screen.queryByText("This PR is still a draft. Reviewers may skip it.")).not.toBeInTheDocument();
+  expect(screen.queryByText("This PR is a draft. Sending marks it ready for review first.")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send request" })).toBeDisabled();
   void flip.promise.then(() => settleDraftFlip(7, ready, { ok: true, isDraft: false, fetchedAt: "2026-11-17T12:00:00Z" }));
   await act(async () => {
@@ -451,7 +490,7 @@ test("a stale cached preview resolving after mark-ready does not bring the draft
     },
   });
   render(<ReviewDialog api={api} row={draftRow} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
-  expect(await screen.findByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is still a draft. Reviewers may skip it.");
+  expect(await screen.findByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is a draft. Sending marks it ready for review first.");
   await waitFor(() => expect(previews).toBe(1));
   fireEvent.click(screen.getByRole("button", { name: "Mark ready for review" }));
   await waitFor(() => expect(screen.queryByRole("note", { name: "Draft warning" })).not.toBeInTheDocument());
@@ -462,7 +501,7 @@ test("a stale cached preview resolving after mark-ready does not bring the draft
     await stale.promise;
   });
   expect(screen.queryByRole("note", { name: "Draft warning" })).not.toBeInTheDocument();
-  expect(screen.queryByText("This PR is still a draft. Reviewers may skip it.")).not.toBeInTheDocument();
+  expect(screen.queryByText("This PR is a draft. Sending marks it ready for review first.")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
   expect(screen.getByLabelText("Message preview")).toHaveTextContent("After ready");
 });
@@ -689,6 +728,48 @@ test("two CODEOWNERS lines propose two sends and the team button changes the cha
   expect(await screen.findByRole("region", { name: "#team-b" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Send 2 messages" }));
   await waitFor(() => expect(calls.sent.map(([target]) => target.channel_id)).toEqual(["C0ACME0002", "C0ACME0003"]));
+});
+
+test("a draft with two CODEOWNERS lines is marked ready by its first send and the button says so", async () => {
+  const channel = (channel_id: string, channel_name: string): ReviewTarget => ({ workspace: "acme", channel_id, channel_name });
+  const { api, calls } = fake({
+    prDetail: () =>
+      Promise.resolve({
+        ...detail,
+        owner_groups: [
+          { id: "line-a", pattern: "/src/", teams: ["acme/team-a", "acme/team-b"], users: [], satisfied: false },
+          { id: "line-c", pattern: "/billing/", teams: ["acme/team-c", "acme/team-d"], users: [], satisfied: false },
+        ],
+      }),
+    bulkPreview: () => {
+      const card = (target: ReviewTarget) => ({
+        target,
+        messages: [{ action: "request" as const, prs: [{ pr_id: 7, number: 42, title: "Add passkeys", repo: "acme/widgets" }], text: `Please review in #${target.channel_name}`, permalink: null }],
+        warnings: [],
+        signed_in: true,
+        single_top_level: false,
+        can_switch: false,
+        fingerprint: target.channel_id,
+      });
+      return Promise.resolve({
+        cards: [card(channel("C0ACME0001", "team-a")), card(channel("C0ACME0003", "team-c"))],
+        skipped: [],
+        pr_warnings: [{ kind: "draft" as const, pr_id: 7, number: 42, message: "#42 is still a draft." }],
+        groups: [
+          { pr_id: 7, number: 42, group_id: "line-a", pattern: "/src/", teams: ["acme/team-a", "acme/team-b"], selected: "acme/team-a", hint: null, channel_id: "C0ACME0001", workspace: "acme" },
+          { pr_id: 7, number: 42, group_id: "line-c", pattern: "/billing/", teams: ["acme/team-c", "acme/team-d"], selected: "acme/team-c", hint: null, channel_id: "C0ACME0003", workspace: "acme" },
+        ],
+      });
+    },
+  });
+  const ready: number[] = [];
+  render(<ReviewDialog api={api} row={draftRow} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} onReady={(id) => ready.push(id)} />);
+  await screen.findByRole("region", { name: "#team-a" });
+  expect(screen.getByRole("note", { name: "Draft warning" })).toHaveTextContent("This PR is a draft. Sending marks it ready for review first.");
+  fireEvent.click(screen.getByRole("button", { name: "Mark ready & send 2 messages" }));
+  await waitFor(() => expect(calls.sent).toHaveLength(2));
+  expect(calls.marks).toEqual([true, true]);
+  await waitFor(() => expect(ready).toEqual([draftRow.id]));
 });
 
 test("one CODEOWNERS team still uses the channel picker", async () => {

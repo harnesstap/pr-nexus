@@ -82,7 +82,7 @@ function api(): Api {
         broadcast: true,
       }),
     bulkPreview: () => Promise.resolve({ cards: [], skipped: [], pr_warnings: [] }),
-    sendBulk: () => Promise.resolve({ batch_id: "bulk-1", results: [], indicators: [] }),
+    sendBulk: () => Promise.resolve({ batch_id: "bulk-1", results: [], indicators: [], marked_ready: [] }),
     sendReview: (_prId: number, target: ReviewTarget) =>
       Promise.resolve({
         requested_at: new Date().toISOString(),

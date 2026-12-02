@@ -73,6 +73,10 @@ pub struct BulkRequest {
     /// The preview and the send use the same notes, so the fingerprint covers them.
     #[serde(default)]
     pub notes: Vec<BumpNote>,
+    /// Mark draft pull requests ready for review just before their messages
+    /// go out (§7.9). Off for agents: marking ready is a GitHub write.
+    #[serde(default)]
+    pub mark_ready: bool,
 }
 
 /// A note the sender added for one pull request. Blank notes change nothing.
@@ -206,6 +210,9 @@ pub struct BulkResult {
     pub results: Vec<BulkOutcome>,
     /// Fresh Slack indicator for every PR that was sent.
     pub indicators: Vec<PrIndicator>,
+    /// Draft pull requests this send took out of draft first, even when the
+    /// message that followed failed.
+    pub marked_ready: Vec<i64>,
 }
 
 pub fn send(
@@ -218,6 +225,10 @@ pub fn send(
 }
 
 /// [`send`] resolving owners through `vcs`.
+///
+/// With `request.mark_ready`, each draft on a card that will go out is marked
+/// ready for review first. A pull request GitHub refuses to mark is left out
+/// of its messages and reported as failed; the rest go on.
 pub fn send_with_vcs(
     state: &AppState,
     chats: &dyn ChatSource,
@@ -225,8 +236,177 @@ pub fn send_with_vcs(
     request: &BulkRequest,
     fingerprints: &[String],
 ) -> Result<BulkResult, AppError> {
-    let (plan, prs, _, _) = plan_request(state, chats, vcs, request, Fresh::Always)?;
-    send_plan(state, chats, plan, &prs, fingerprints)
+    let Planning {
+        parts: (mut plan, prs, _, _),
+        inputs,
+        skipped,
+        options,
+    } = plan_inputs(state, chats, vcs, request, Fresh::Always)?;
+    let mut fingerprints = fingerprints.to_vec();
+    let mut refused = Vec::new();
+    let mut marked_ready = Vec::new();
+    let drafts = if request.mark_ready {
+        drafts_to_mark(&plan, &fingerprints)
+    } else {
+        Vec::new()
+    };
+    if !drafts.is_empty() {
+        let marked = mark_drafts(state, vcs, &drafts);
+        marked_ready = marked.ready;
+        if !marked.failed.is_empty() {
+            let failed: BTreeSet<i64> = marked.failed.iter().map(|(id, _)| id.0).collect();
+            let workspaces = route::workspaces(&state.store)?;
+            // One failed row per channel the PR was going to, with GitHub's reason.
+            for card in &plan.cards {
+                if !fingerprints.contains(&card.fingerprint()) {
+                    continue;
+                }
+                let on_card = card.messages.iter().flat_map(|message| &message.items);
+                let mut seen = BTreeSet::new();
+                for item in on_card.filter(|item| seen.insert(item.pr.id.0)) {
+                    if let Some((_, reason)) =
+                        marked.failed.iter().find(|(id, _)| *id == item.pr.id)
+                    {
+                        refused.push(BulkOutcome {
+                            pr: pr_dto(&item.pr),
+                            target: Some(target_dto(&workspaces, card.target.clone())),
+                            outcome: "failed".into(),
+                            detail: format!(
+                                "Couldn't mark ready for review: {reason}. Nothing was sent."
+                            ),
+                            permalink: None,
+                        });
+                    }
+                }
+            }
+            // Plan again without them. A card that lost a PR reads differently
+            // now; the user confirmed that card, so its new text is confirmed too.
+            let changed: BTreeSet<(String, String)> = plan
+                .cards
+                .iter()
+                .filter(|card| {
+                    card.messages
+                        .iter()
+                        .flat_map(|message| &message.items)
+                        .any(|item| failed.contains(&item.pr.id.0))
+                })
+                .map(|card| {
+                    (
+                        card.target.workspace.clone(),
+                        card.target.channel_id.clone(),
+                    )
+                })
+                .collect();
+            let rest: Vec<BatchInput> = inputs
+                .into_iter()
+                .filter(|input| !failed.contains(&input.pr.id.0))
+                .collect();
+            plan = batch::plan_batch(&state.store, &rest, skipped, &options, Utc::now())?;
+            apply_notes(&mut plan, &request.notes);
+            for card in &plan.cards {
+                if changed.contains(&(
+                    card.target.workspace.clone(),
+                    card.target.channel_id.clone(),
+                )) {
+                    fingerprints.push(card.fingerprint());
+                }
+            }
+        }
+    }
+    let mut sent = send_plan(state, chats, plan, &prs, &fingerprints)?;
+    refused.append(&mut sent.results);
+    sent.results = refused;
+    sent.marked_ready = marked_ready;
+    Ok(sent)
+}
+
+/// The drafts on cards the user confirmed (`fingerprints`), once each.
+fn drafts_to_mark(plan: &BatchPlan, fingerprints: &[String]) -> Vec<PullRequest> {
+    let mut seen = BTreeSet::new();
+    plan.cards
+        .iter()
+        .filter(|card| fingerprints.contains(&card.fingerprint()))
+        .flat_map(|card| &card.messages)
+        .flat_map(|message| &message.items)
+        .filter(|item| item.pr.is_draft && seen.insert(item.pr.id.0))
+        .map(|item| item.pr.clone())
+        .collect()
+}
+
+/// What marking a batch of drafts did, in the order GitHub answered.
+struct Marked {
+    ready: Vec<i64>,
+    failed: Vec<(PrId, String)>,
+}
+
+/// Marks each draft ready, [`OWNER_LOOKUPS`] at a time through one client.
+fn mark_drafts(state: &AppState, vcs: &dyn VcsSource, drafts: &[PullRequest]) -> Marked {
+    let provider = match vcs.vcs(state) {
+        Ok(provider) => provider,
+        Err(err) => {
+            return Marked {
+                ready: Vec::new(),
+                failed: drafts
+                    .iter()
+                    .map(|pr| (pr.id, err.message.clone()))
+                    .collect(),
+            };
+        }
+    };
+    let results = crate::parallel::bounded_map(drafts, OWNER_LOOKUPS, |pr| {
+        mark_ready_for_send(state, provider.as_ref(), pr)
+    });
+    let mut marked = Marked {
+        ready: Vec::new(),
+        failed: Vec::new(),
+    };
+    for (pr, result) in drafts.iter().zip(results) {
+        match result {
+            Ok(()) => marked.ready.push(pr.id.0),
+            Err(err) => marked.failed.push((pr.id, err.message)),
+        }
+    }
+    if !marked.ready.is_empty() {
+        crate::state::note_list_changed(state);
+    }
+    marked
+}
+
+/// Marks `pr` ready for review (the detail panel's call), so its Slack message
+/// goes out in the same step. The stored row and the cached owners follow.
+///
+/// When GitHub refuses, a fresh status read tells a PR that was already ready
+/// (the stored row was behind) from a real failure.
+pub(crate) fn mark_ready_for_send(
+    state: &AppState,
+    provider: &dyn VcsProvider,
+    pr: &PullRequest,
+) -> Result<(), AppError> {
+    match pr_nexus_core::overview::mark_ready(&state.store, provider, pr) {
+        Ok(()) => {}
+        Err(err) => {
+            let already_ready = provider
+                .pull_request_status(std::slice::from_ref(&pr.remote))
+                .ok()
+                .and_then(|statuses| {
+                    statuses
+                        .into_iter()
+                        .find(|status| status.remote_id == pr.remote.id)
+                })
+                .is_some_and(|status| {
+                    status.state == Some(PrState::Open)
+                        && status.merge_state != pr_nexus_core::domain::MergeStateStatus::Draft
+                });
+            if !already_ready {
+                return Err(err.into());
+            }
+            let mut current = pr.clone();
+            current.is_draft = false;
+            let _ = state.store.update_pull_request_gate(&current);
+        }
+    }
+    crate::slack::lock(&state.owners).remove(&pr.id.0);
+    Ok(())
 }
 
 /// Send only the card for one channel (`fingerprint` from [`preview`]): the
@@ -350,6 +530,7 @@ fn send_plan(
             })
             .collect(),
         indicators,
+        marked_ready: Vec::new(),
     })
 }
 
@@ -565,6 +746,15 @@ struct Moved {
 
 type PlanParts = (BatchPlan, Vec<PullRequest>, Vec<Moved>, Vec<BulkGroup>);
 
+/// A plan with what it was built from, so a send can plan again without some
+/// pull requests and no new GitHub or Slack read.
+struct Planning {
+    parts: PlanParts,
+    inputs: Vec<BatchInput>,
+    skipped: Vec<Skip>,
+    options: BatchOptions,
+}
+
 fn plan_request(
     state: &AppState,
     chats: &dyn ChatSource,
@@ -572,6 +762,16 @@ fn plan_request(
     request: &BulkRequest,
     fresh: Fresh,
 ) -> Result<PlanParts, AppError> {
+    plan_inputs(state, chats, vcs, request, fresh).map(|planning| planning.parts)
+}
+
+fn plan_inputs(
+    state: &AppState,
+    chats: &dyn ChatSource,
+    vcs: &dyn VcsSource,
+    request: &BulkRequest,
+    fresh: Fresh,
+) -> Result<Planning, AppError> {
     if request.pr_ids.is_empty() {
         return Err(AppError::new(
             "validation",
@@ -811,9 +1011,14 @@ fn plan_request(
             })
             .collect(),
     };
-    let mut plan = batch::plan_batch(&state.store, &inputs, skipped, &options, Utc::now())?;
+    let mut plan = batch::plan_batch(&state.store, &inputs, skipped.clone(), &options, Utc::now())?;
     apply_notes(&mut plan, &request.notes);
-    Ok((plan, prs, moved, group_views))
+    Ok(Planning {
+        parts: (plan, prs, moved, group_views),
+        inputs,
+        skipped,
+        options,
+    })
 }
 
 /// Append each pull request's note to the messages that include it.

@@ -640,7 +640,7 @@ const api: Api = {
       broadcast: true,
     }),
   bulkPreview: (request) => Promise.resolve(demoBulkPreview(request.pr_ids, request.target)),
-  sendBulk: () => Promise.resolve({ batch_id: "bulk-1", results: [], indicators: [] }),
+  sendBulk: () => Promise.resolve({ batch_id: "bulk-1", results: [], indicators: [], marked_ready: [] }),
   sendReview: (_prId: number, target: ReviewTarget) =>
     Promise.resolve({
       requested_at: new Date().toISOString(),
@@ -840,7 +840,7 @@ if (screenName === "bumps") {
   api.snoozeBump = () => Promise.resolve(DUE_BUMPS);
   api.skipBump = () => Promise.resolve(DUE_BUMPS);
   api.bulkPreview = (request) => Promise.resolve(bumpsPreview(request));
-  api.sendBulk = () => Promise.resolve({ batch_id: "preview", results: [], indicators: [] });
+  api.sendBulk = () => Promise.resolve({ batch_id: "preview", results: [], indicators: [], marked_ready: [] });
 }
 // ?changelog=modal opens "What's new" as after an update from the oldest embedded release;
 // ?changelog=tab shows Settings → Changelog.

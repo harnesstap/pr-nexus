@@ -8,6 +8,7 @@ import { plainText } from "../textInput";
 import type { Toast } from "../list/model";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { DraftWarning } from "./DraftWarning";
+import { noteMarkedReady, resyncAfterFailedSend } from "./readyOnSend";
 import { Mrkdwn } from "./mrkdwn";
 import { CheckNotes, GroupedRequest, needsGroupSends, withNote } from "./OwnerGroups";
 import { peekReviewPrefetch } from "./reviewPrefetch";
@@ -63,7 +64,7 @@ function hasDraft(preview: ReviewPreview): boolean {
 function sendLabel(phase: DraftPhase, bump: boolean): string {
   switch (phase) {
     case "draft":
-      return bump ? "Bump anyway" : "Send anyway";
+      return bump ? "Mark ready & bump" : "Mark ready & send";
     case "marking":
     case "ready":
       return bump ? "Bump in thread" : "Send request";
@@ -367,8 +368,14 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
     }
     setSending(true);
     setError(null);
+    // A draft is marked ready for review by the send itself (§7.7).
+    const marks = phase === "draft";
     try {
-      onSent(await api.sendReview(row.id, preview.target, chosen?.teams.length ? chosen.teams : teams, note, preview.action));
+      const sent = await api.sendReview(row.id, preview.target, chosen?.teams.length ? chosen.teams : teams, note, preview.action, marks);
+      if (marks) {
+        noteMarkedReady([row.id], onReady);
+      }
+      onSent(sent);
     } catch (err) {
       if (err && typeof err === "object" && (err as { kind?: unknown }).kind === "sent_unconfirmed") {
         setUnconfirmed(errorMessage(err));
@@ -376,6 +383,9 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
         setError(errorMessage(err));
       }
       setSending(false);
+      if (marks) {
+        void resyncAfterFailedSend(api, row.id, onReady);
+      }
     }
   }
 
@@ -409,7 +419,7 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
           <>
         {(phase === "draft" || phase === "marking") && (
           <DraftWarning busy={phase === "marking"} busyLabel="Marking ready…" onMarkReady={() => void markReady()}>
-            {phase === "marking" ? "Marking this PR ready for review…" : "This PR is still a draft. Reviewers may skip it."}
+            {phase === "marking" ? "Marking this PR ready for review…" : "This PR is a draft. Sending marks it ready for review first."}
           </DraftWarning>
         )}
         {preview && <CheckNotes warnings={preview.pr_warnings} />}
