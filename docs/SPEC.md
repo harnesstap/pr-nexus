@@ -333,7 +333,7 @@ pub enum CoreError {
 ```
 
 Tauri commands return `Result<T, AppError>`, where `AppError` serializes to `{kind, message, retry_at?}`. The UI shows:
-- a reauth banner on `Unauthorized`;
+- a reauth banner (**Reconnect GitHub**, which reruns setup) on `Unauthorized`, and on GraphQL access errors that arrive as HTTP 200 with `errors`: SAML enforcement, an org forbidding the token type or lifetime, OAuth app access restrictions, missing scopes;
 - a countdown on `RateLimited`;
 - an SSO authorization link on `Forbidden` when GitHub sends `X-GitHub-SSO`.
 
@@ -377,7 +377,7 @@ pub struct OutgoingMessage {
 }
 ```
 
-All methods return typed errors (no `String`) and are synchronous, matching the store (§4). `SyncedPullRequest` is the search/refresh row: a `PullRequest` plus the repository node id, default branch, and archived flag the store needs. The original `list_repositories` is dropped: navigation is project-first (§8), and repos are discovered from PR search results. `list_organizations` is kept only to fill the org picker in onboarding/Settings, not for sync. It is the union of GraphQL `viewer.organizations`, REST `GET /user/orgs` (paginated, 100 per page), and orgs seen in search results. GraphQL silently omits orgs that enforce SAML SSO when the token is not authorized for them; REST still lists those memberships, so orgs found only through REST are stored in `github.sso_orgs` and shown with an “SSO authorization needed” hint and links to the org's SSO sign-in (`https://github.com/orgs/<org>/sso`) and GitHub token settings (their PRs do not sync until the token is authorized). A REST failure keeps the GraphQL list. Test doubles (`FakeVcs`, `FakeChat`) live in `pr-nexus-core::testing` behind a `testing` feature.
+All methods return typed errors (no `String`) and are synchronous, matching the store (§4). `SyncedPullRequest` is the search/refresh row: a `PullRequest` plus the repository node id, default branch, and archived flag the store needs. The original `list_repositories` is dropped: navigation is project-first (§8), and repos are discovered from PR search results. `list_organizations` is kept only to fill the org picker in onboarding/Settings, not for sync. It is the union of GraphQL `viewer.organizations`, REST `GET /user/orgs` (paginated, 100 per page), and orgs seen in search results. GraphQL silently omits orgs that enforce SAML SSO when the token is not authorized for them; REST still lists those memberships, so orgs found only through REST are stored in `github.sso_orgs` and shown with an “SSO authorization needed” hint and links to the org's SSO sign-in (`https://github.com/orgs/<org>/sso`) and GitHub token settings (their PRs do not sync until the token is authorized). Settings → GitHub has a **Reconnect GitHub** button that reruns setup, so the token is read again after it is authorized. A REST failure keeps the GraphQL list. Test doubles (`FakeVcs`, `FakeChat`) live in `pr-nexus-core::testing` behind a `testing` feature.
 
 ### 5.1 Provider registry and setup steps
 

@@ -14,6 +14,8 @@ interface Props {
   onOrgsSaved: (orgs: string[], personal: boolean) => Promise<void>;
   onMentionsChange: (scope: MentionsScope) => void;
   onWorkspacesChange?: (workspaces: SlackWorkspace[]) => void;
+  /** Reruns setup at Connect GitHub: a new token, or the same one after SSO authorization. */
+  onReconnectGithub?: () => void;
   /**
    * Which half to show. Omit to show both (the old Accounts page).
    * Null keeps the draft mounted and shows nothing.
@@ -40,7 +42,7 @@ export function accountsFromBoot(boot: Bootstrap): AccountsDraft {
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** GitHub and Slack share one draft and one save bar. */
-export function AccountsSettings({ api, boot, onOrgsSaved, onMentionsChange, onWorkspacesChange, section }: Props) {
+export function AccountsSettings({ api, boot, onOrgsSaved, onMentionsChange, onWorkspacesChange, onReconnectGithub, section }: Props) {
   const { draft, setDraft, bar } = useSaveBar(accountsFromBoot(boot), async (next, saved) => {
     if (!same(next.slack, saved.slack)) {
       await api.saveSlack(next.slack.clientId.trim(), next.slack.clientSecret, next.slack.redirectUri.trim());
@@ -76,7 +78,13 @@ export function AccountsSettings({ api, boot, onOrgsSaved, onMentionsChange, onW
           Providers
         </h2>
         <p className="mt-2 text-sm text-slate-300">GitHub{boot.github_login ? ` · signed in as ${boot.github_login}` : ""} · Slack</p>
-        <p className="mt-1 text-xs text-slate-500">To change the GitHub account, use Setup.</p>
+        {onReconnectGithub ? (
+          <button type="button" className="mt-2 rounded border border-slate-600 px-2.5 py-1 text-sm text-slate-200 hover:bg-slate-800" onClick={onReconnectGithub}>
+            Reconnect GitHub
+          </button>
+        ) : (
+          <p className="mt-1 text-xs text-slate-500">To change the GitHub account, use Setup.</p>
+        )}
       </section>
       <section aria-labelledby="accounts-orgs">
         <h2 id="accounts-orgs" className="text-base font-semibold">
