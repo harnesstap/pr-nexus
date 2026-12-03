@@ -5,7 +5,7 @@ import { Tooltip } from "../Tooltip";
 
 /** What the sync error banner says, or null when sync is fine (§6). */
 export interface SyncProblem {
-  /** `auth`: GitHub rejected the token (401); offer Reconnect GitHub. */
+  /** `auth`: GitHub rejected the token (401, or a GraphQL access error); offer Reconnect GitHub. */
   kind: "auth" | "error";
   title: string;
   detail: string;
@@ -13,7 +13,10 @@ export interface SyncProblem {
   age: string | null;
 }
 
-const AUTH_PATTERN = /\b401\b|unauthori[sz]ed|bad credentials|token (?:expired|revoked|invalid)|requires authentication/i;
+// GraphQL access errors arrive as HTTP 200 with `errors`: SAML enforcement, an org
+// policy refusing the token type or lifetime, OAuth app restrictions, missing scopes.
+const AUTH_PATTERN =
+  /\b401\b|unauthori[sz]ed|bad credentials|token (?:expired|revoked|invalid)|requires authentication|SAML enforcement|forbids access via|access restrictions|required scopes/i;
 
 export function syncProblem(sync: SyncStatus, now: Date): SyncProblem | null {
   if (sync.phase !== "error") {
@@ -22,7 +25,7 @@ export function syncProblem(sync: SyncStatus, now: Date): SyncProblem | null {
   const reason = sync.message.replace(/^Sync failed · /, "");
   const age = sync.synced_at ? `data from ${ago(sync.synced_at, now)}` : null;
   if (AUTH_PATTERN.test(reason)) {
-    return { kind: "auth", title: "GitHub sign-in expired. The list is not updating.", detail: reason, age };
+    return { kind: "auth", title: "GitHub refused the sign-in. The list is not updating.", detail: reason, age };
   }
   return { kind: "error", title: "GitHub sync failed. The list may be out of date.", detail: reason, age };
 }

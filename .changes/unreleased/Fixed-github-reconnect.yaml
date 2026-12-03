@@ -1,0 +1,3 @@
+kind: Fixed
+body: "GitHub: a sync refused by GraphQL for access reasons (SAML SSO not authorized, an org policy on the token, missing scopes) now offers Reconnect GitHub instead of Try again, and Settings → GitHub has a Reconnect GitHub button."
+time: 2026-12-03T20:15:00Z

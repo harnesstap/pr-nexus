@@ -1216,6 +1216,7 @@ createRoot(root).render(
         api={previewApi}
         boot={boot}
         onBoot={() => undefined}
+        onRerunSetup={() => undefined}
         startView={screenName === "bumps" ? "bumps_due" : "mine"}
         openStandupMenu={standupScene === "menu"}
       />

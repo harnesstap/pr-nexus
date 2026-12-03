@@ -20,6 +20,18 @@ test("a 401 is an auth problem with the data age", () => {
   expect(syncProblem(failed("unauthorized: token expired"), now)?.kind).toBe("auth");
 });
 
+test("GraphQL access errors are auth problems too", () => {
+  for (const message of [
+    "api error graphql: Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.",
+    "graphql: The 'acme' organization forbids access via a personal access tokens (classic). Please use a GitHub App, OAuth App, or fine-grained personal access token.",
+    "graphql: Although you appear to have the correct authorization credentials, the `acme` organization has enabled OAuth App access restrictions",
+    "graphql: Your token has not been granted the required scopes to execute this query.",
+  ]) {
+    expect(syncProblem(failed(message), now)?.kind).toBe("auth");
+  }
+  expect(syncProblem(failed("graphql: Field 'nope' doesn't exist on type 'Query'"), now)?.kind).toBe("error");
+});
+
 test("other errors are plain errors, and no age before the first sync", () => {
   expect(syncProblem({ ...failed("network unreachable"), synced_at: null }, now)).toMatchObject({ kind: "error", age: null });
 });

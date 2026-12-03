@@ -126,3 +126,19 @@ test("personal repos is a switch and orgs save from the bar", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(orgs).toEqual([[["acme"], true]]));
 });
+
+test("Settings → GitHub offers Reconnect GitHub, which reruns setup", () => {
+  let reconnects = 0;
+  render(
+    <AccountsSettings
+      api={{} as Api}
+      boot={{ ...boot, orgs_needing_sso: ["acme"] }}
+      section="github"
+      onOrgsSaved={() => Promise.resolve()}
+      onMentionsChange={() => undefined}
+      onReconnectGithub={() => (reconnects += 1)}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Reconnect GitHub" }));
+  expect(reconnects).toBe(1);
+});
