@@ -1,3 +1,0 @@
-kind: Added
-body: "Requesting or bumping a review on Slack for a draft pull request now marks it ready for review first, in the same step. The button reads Mark ready & send, and the dialog tags each draft that will be marked. If GitHub refuses to mark one, nothing is sent for it and the error is shown; the others go on. Agents (MCP) do not mark drafts ready."
-time: 2026-12-02T21:49:00Z
