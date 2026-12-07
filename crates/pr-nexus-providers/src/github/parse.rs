@@ -828,6 +828,45 @@ mod tests {
         assert!(status[2].failing_checks.is_none());
     }
 
+    /// Four attempts of one workflow's job on one head commit: failed,
+    /// cancelled, then two passes. The rollup still says FAILURE; the pull
+    /// request is green once the latest attempt is taken.
+    #[test]
+    fn status_reads_the_latest_of_four_attempts_in_one_workflow() {
+        let attempt = |conclusion: &str, started: &str, completed: &str, run: u32| {
+            serde_json::json!({
+                "__typename": "CheckRun",
+                "name": "deploy-check",
+                "status": "COMPLETED",
+                "conclusion": conclusion,
+                "startedAt": started,
+                "completedAt": completed,
+                "detailsUrl": format!("https://github.com/acme/widgets/actions/runs/{run}"),
+                "checkSuite": {
+                    "app": { "slug": "github-actions" },
+                    "workflowRun": { "workflow": { "name": "Guidelines" } }
+                }
+            })
+        };
+        let body = serde_json::json!({
+            "data": { "nodes": [{
+                "id": "PR_1",
+                "commits": { "nodes": [{ "commit": { "statusCheckRollup": {
+                    "state": "FAILURE",
+                    "contexts": { "totalCount": 4, "nodes": [
+                        attempt("FAILURE", "2026-12-07T12:10:45Z", "2026-12-07T12:11:10Z", 1),
+                        attempt("CANCELLED", "2026-12-07T12:40:55Z", "2026-12-07T12:40:56Z", 2),
+                        attempt("SUCCESS", "2026-12-07T12:41:05Z", "2026-12-07T12:41:31Z", 3),
+                        attempt("SUCCESS", "2026-12-07T13:14:29Z", "2026-12-07T13:14:55Z", 4)
+                    ]}
+                }}}]}
+            }] }
+        });
+        let status = parse_status(&body).unwrap();
+        assert_eq!(status[0].checks, ChecksState::Success);
+        assert_eq!(status[0].failing_checks.as_deref(), Some(&[][..]));
+    }
+
     #[test]
     fn status_ignores_superseded_cancelled_and_failed_runs() {
         let body = serde_json::json!({
