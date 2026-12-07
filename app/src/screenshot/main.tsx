@@ -28,6 +28,7 @@ import {
   reviewChoices,
   reviewText,
   reviewAgeScene,
+  followUpLabelScene,
   rows,
   searchTargets,
   slackThreads,
@@ -558,6 +559,14 @@ if ((window as { __reviewAge?: boolean }).__reviewAge) {
   if (checkout) {
     checkout.review_wait = { at: new Date(nowMs - 90 * 60 * 1000).toISOString(), exact: true, basis: "request" };
   }
+  boot.sync.message = `Synced · ${rows.length} pull requests`;
+}
+
+
+// `--follow-up-label` replaces the list with a long wait that has no Slack
+// request, and one whose Slack request is due a follow-up.
+if ((window as { __followUpLabel?: boolean }).__followUpLabel) {
+  rows.splice(0, rows.length, ...followUpLabelScene());
   boot.sync.message = `Synced · ${rows.length} pull requests`;
 }
 

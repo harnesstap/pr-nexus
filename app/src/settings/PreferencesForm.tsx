@@ -75,7 +75,7 @@ export function PreferencesForm({ api, prefs, sections, permission, onRequestPer
           />
           <Field
             label="Review now after (hours)"
-            help="To review shows Review now after a review has waited this long. The same wait drives the Waiting chip and a follow-up when there is no Slack request. 1 to 336. Default 48. The Bumps due queue has its own hours."
+            help="To review shows Review now after a review has waited this long. The same wait drives the Waiting chip and Request review when there is no Slack request. 1 to 336. Default 48. The Bumps due queue has its own hours."
           >
             <input {...plainText}
               aria-label="Review now after (hours)"

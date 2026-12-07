@@ -66,8 +66,8 @@ pub const NOTIFY_APPROVED: &str = "notify.approved";
 pub const NOTIFY_CHANGES_REQUESTED: &str = "notify.changes_requested";
 /// New review threads. Off by default: they are the noisy kind.
 pub const NOTIFY_COMMENT: &str = "notify.comment";
-/// Hours before Review now, the Waiting chip, and a follow-up with no Slack
-/// request. Scheduled bumps read this same key.
+/// Hours before Review now, the Waiting chip, and Request review when there
+/// is no Slack request. Scheduled bumps read this same key.
 pub const REVIEW_SLA_HOURS: &str = "review_sla_hours";
 /// When true, only Monday–Friday hours count toward [`REVIEW_SLA_HOURS`].
 pub const REVIEW_SLA_WORKING_DAYS: &str = "review_sla_working_days";

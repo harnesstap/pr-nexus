@@ -97,11 +97,42 @@ export function variedRows(row: (partial: Partial<SearchRow> & Pick<SearchRow, "
     row({ id: 15, number: 205, title: "Prototype magic links", is_draft: true, review_decision: null, created_at: ago(10) }),
     row({ id: 16, number: 206, title: "Tidy feature flag names", review_decision: null, created_at: ago(5), project_ids: [] }),
     row({ id: 17, number: 207, title: "Cache org settings", ...asked, pending_reviewers: [dana, lee], slack: slack(26 * 24, 30, 17), created_at: ago(28 * 24) }),
+    row({ id: 20, number: 210, title: "Document the widget API", ...asked, created_at: ago(10 * 24 + 2) }),
     row({ id: 18, number: 208, title: "Retry webhook deliveries", ...asked, slack: slack(3, null, 18), created_at: ago(6) }),
     row({ id: 19, number: 209, title: "Bump the date library", review_decision: "approved", checks: "pending", created_at: ago(4) }),
     row({ id: 21, number: 311, title: "Speed up search indexing", ...asked, involvement: 2, author_login: "lee", created_at: ago(80) }),
     row({ id: 22, number: 312, title: "Add CSV import", ...asked, involvement: 2, author_login: "dana", created_at: ago(8) }),
     row({ id: 23, number: 313, title: "Drop the legacy flag", ...asked, involvement: 2, author_login: "lee", review_decision: "changes_requested", created_at: ago(30) }),
     row({ id: 24, number: 314, title: "Rotate signing keys", involvement: 2, author_login: "dana", review_decision: "approved", created_at: ago(20) }),
+  ];
+}
+
+/**
+ * `?rows=follow-up-label` in the preview: a pull request waiting on review
+ * with no Slack request, and one whose Slack request is old enough to follow up.
+ */
+export function followUpLabelRows(row: (partial: Partial<SearchRow> & Pick<SearchRow, "id" | "title" | "number">) => SearchRow): SearchRow[] {
+  const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString();
+  const asked = { reviewers_requested: true, pending_reviewers: [dana], review_decision: "review_required" as const, readiness: "ready" as const };
+  return [
+    row({
+      id: 41,
+      number: 510,
+      title: "Document the widget API",
+      ...asked,
+      created_at: ago(10 * 24 + 2),
+      updated_at: ago(10 * 24 + 2),
+    }),
+    row({
+      id: 42,
+      number: 511,
+      title: "Export the usage report",
+      ...asked,
+      pending_reviewers: [dana, lee],
+      slack: slack(5 * 24 + 11, null, 42),
+      review_wait: { at: ago(5 * 24 + 11), exact: true, basis: "request" },
+      created_at: ago(8 * 24),
+      updated_at: ago(5 * 24 + 11),
+    }),
   ];
 }

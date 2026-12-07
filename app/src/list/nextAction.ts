@@ -6,10 +6,10 @@ import { waitingSince } from "./rowCues";
 const HOUR_MS = 60 * 60 * 1000;
 
 /**
- * A Slack request or bump older than this (or, without one, a GitHub review
- * request waiting longer than the review SLA, `review_sla_hours`) makes a reminder due.
- * Same 24 h as the "Bump due" Slack filter. Mirrors `NUDGE_HOURS` in
- * `app/src-tauri/src/listing.rs`.
+ * A Slack request or bump older than this makes a reminder due. Without one,
+ * a GitHub review request waiting longer than the review SLA (`review_sla_hours`)
+ * makes a first Slack request due. Same 24 h as the "Bump due" Slack filter.
+ * Mirrors `NUDGE_HOURS` in `app/src-tauri/src/listing.rs`.
  */
 export const NUDGE_HOURS = 24;
 
@@ -97,7 +97,7 @@ function authorAction(row: ListRow, now: Date, sla: ReviewSla): NextActionResult
   return { action: "waiting_review", reason: "Review requested recently: give reviewers time" };
 }
 
-/** Why a reminder is due, or null while the last request is recent. */
+/** Why a follow-up or a first Slack request is due, or null while the last request is recent. */
 export function nudgeDue(row: ListRow, now: Date, sla: ReviewSla = DEFAULT_REVIEW_SLA): string | null {
   if (row.slack) {
     const stamp = row.slack.last_bumped_at ?? row.slack.requested_at;
@@ -110,7 +110,7 @@ export function nudgeDue(row: ListRow, now: Date, sla: ReviewSla = DEFAULT_REVIE
     return null;
   }
   const age = reviewElapsedMs(since, now, sla);
-  return reviewWaitExceeded(since, now, sla) ? `Waiting on review for ${hours(age)} with no Slack request: send one` : null;
+  return reviewWaitExceeded(since, now, sla) ? `Waiting on review for ${hours(age)} and no Slack request sent yet` : null;
 }
 
 function reviewerAction(row: ListRow, now: Date, sla: ReviewSla): NextActionResult {

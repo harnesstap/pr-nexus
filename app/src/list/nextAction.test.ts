@@ -91,7 +91,7 @@ test("a reminder is due after 24h since the last Slack send, or the review SLA w
   expect(mine({ created_at: hoursAgo(47) })).toBe("waiting_review");
   expect(mine({ created_at: hoursAgo(49) })).toBe("nudge");
   expect(nudgeDue(row({ slack: slack(100, 30) }), now)).toBe("Last Slack bump was 30h ago: send a reminder");
-  expect(nudgeDue(row({ created_at: hoursAgo(24 * 5) }), now)).toBe("Waiting on review for 5d with no Slack request: send one");
+  expect(nudgeDue(row({ created_at: hoursAgo(24 * 5) }), now)).toBe("Waiting on review for 5d and no Slack request sent yet");
 });
 
 test("closed and merged PRs are done, with the state as the reason", () => {
