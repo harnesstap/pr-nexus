@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
-use pr_nexus_core::checks::{FailingCheck, FailingConclusion};
+use pr_nexus_core::checks::FailingCheck;
 use pr_nexus_core::domain::{
     AccountId, Assignee, ChecksState, Involvement, MergeStateStatus, Mergeable, PrId, PrState,
     ProviderRef, PullRequest, RepoRef, RequestedReviewer, ReviewDecision, Reviewer, TeamRef,
@@ -14,6 +14,8 @@ use pr_nexus_core::review_clock::{
     RequestTarget, ReviewClock, ReviewRequestEvent, SubmittedReview,
 };
 use serde_json::Value;
+
+use super::rollup::{checks_state_from_rollup, failing_checks_from_rollup};
 
 pub(crate) struct SearchPage {
     pub(crate) items: Vec<SyncedPullRequest>,
@@ -301,9 +303,8 @@ fn parse_status_node(node: &Value) -> Result<PrStatus, ProviderError> {
             .map(review_decision)
             .transpose()?,
         checks: node
-            .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
-            .and_then(Value::as_str)
-            .map(checks_state)
+            .pointer("/commits/nodes/0/commit/statusCheckRollup")
+            .map(checks_state_from_rollup)
             .unwrap_or(ChecksState::None),
         mergeable: mergeable(
             node.get("mergeable")
@@ -459,71 +460,10 @@ pub(crate) fn parse_viewer_teams(body: &Value) -> Result<Vec<TeamRef>, ProviderE
 
 /// Failing checks on the head commit. `None` when this payload has no
 /// `contexts` field, so a caller leaves the cache alone. An empty list means
-/// the rollup is not failing, or it failed without a named check.
+/// the rollup is not failing, or it failed without a named check. A cancelled
+/// or failed run superseded by a later run of the same name is not kept.
 fn failing_checks(node: &Value) -> Option<Vec<FailingCheck>> {
-    let rollup = node.pointer("/commits/nodes/0/commit/statusCheckRollup")?;
-    let contexts = rollup.get("contexts")?;
-    let state = rollup
-        .get("state")
-        .and_then(Value::as_str)
-        .map(checks_state)
-        .unwrap_or(ChecksState::None);
-    if !matches!(state, ChecksState::Failure | ChecksState::Error) {
-        return Some(Vec::new());
-    }
-    let Some(nodes) = contexts.get("nodes").and_then(Value::as_array) else {
-        return Some(Vec::new());
-    };
-    let mut out = Vec::new();
-    for node in nodes {
-        if let Some(check) = one_failing_check(node) {
-            out.push(check);
-            if out.len() == 100 {
-                break;
-            }
-        }
-    }
-    Some(out)
-}
-
-fn one_failing_check(node: &Value) -> Option<FailingCheck> {
-    let (name, conclusion, url) = match node.get("__typename").and_then(Value::as_str)? {
-        "CheckRun" => {
-            if node.get("status").and_then(Value::as_str) != Some("COMPLETED") {
-                return None;
-            }
-            let conclusion = match node.get("conclusion").and_then(Value::as_str)? {
-                "FAILURE" | "STARTUP_FAILURE" => FailingConclusion::Failure,
-                "TIMED_OUT" => FailingConclusion::TimedOut,
-                "CANCELLED" => FailingConclusion::Cancelled,
-                "ACTION_REQUIRED" => FailingConclusion::ActionRequired,
-                _ => return None,
-            };
-            (node.get("name"), conclusion, node.get("detailsUrl"))
-        }
-        "StatusContext" => {
-            let conclusion = match node.get("state").and_then(Value::as_str)? {
-                "FAILURE" | "ERROR" => FailingConclusion::Failure,
-                _ => return None,
-            };
-            (node.get("context"), conclusion, node.get("targetUrl"))
-        }
-        _ => return None,
-    };
-    let name = name
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())?;
-    let url = url
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(str::to_owned);
-    Some(FailingCheck {
-        name: name.chars().take(200).collect(),
-        conclusion,
-        url,
-    })
+    failing_checks_from_rollup(node.pointer("/commits/nodes/0/commit/statusCheckRollup")?)
 }
 
 fn assignees(node: &Value) -> Vec<Assignee> {
@@ -717,17 +657,6 @@ fn merge_state(value: &str) -> Result<MergeStateStatus, ProviderError> {
     }
 }
 
-fn checks_state(value: &str) -> ChecksState {
-    match value {
-        "SUCCESS" => ChecksState::Success,
-        "FAILURE" => ChecksState::Failure,
-        "PENDING" => ChecksState::Pending,
-        "ERROR" => ChecksState::Error,
-        "EXPECTED" => ChecksState::Expected,
-        _ => ChecksState::None,
-    }
-}
-
 /// Logins from a `GET /user/orgs` page.
 pub(crate) fn parse_rest_orgs(body: &str) -> Result<Vec<String>, ProviderError> {
     let value: Value = serde_json::from_str(body)
@@ -760,6 +689,7 @@ pub(crate) fn merge_orgs(user: &mut VcsUser, rest: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pr_nexus_core::checks::FailingConclusion;
 
     #[test]
     fn only_null_nodes_errors_pass() {
@@ -896,6 +826,27 @@ mod tests {
         );
         assert_eq!(status[1].failing_checks.as_deref(), Some(&[][..]));
         assert!(status[2].failing_checks.is_none());
+    }
+
+    #[test]
+    fn status_ignores_superseded_cancelled_and_failed_runs() {
+        let body = serde_json::json!({
+            "data": { "nodes": [{
+                "id": "PR_1",
+                "commits": { "nodes": [{ "commit": { "statusCheckRollup": {
+                    "state": "FAILURE",
+                    "contexts": { "totalCount": 4, "nodes": [
+                        {"__typename":"CheckRun","name":"Check For Successful Deploy","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-07T12:10:45Z","completedAt":"2026-12-07T12:11:10Z","detailsUrl":"https://github.com/acme/widgets/actions/runs/1"},
+                        {"__typename":"CheckRun","name":"Check For Successful Deploy","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-12-07T12:40:55Z","completedAt":"2026-12-07T12:40:56Z","detailsUrl":"https://github.com/acme/widgets/actions/runs/2"},
+                        {"__typename":"CheckRun","name":"Check For Successful Deploy","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-07T13:14:29Z","completedAt":"2026-12-07T13:14:55Z","detailsUrl":"https://github.com/acme/widgets/actions/runs/3"},
+                        {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-07T12:10:00Z","completedAt":"2026-12-07T12:10:20Z","detailsUrl":"https://github.com/acme/widgets/actions/runs/4"}
+                    ]}
+                }}}]}
+            }] }
+        });
+        let status = parse_status(&body).unwrap();
+        assert_eq!(status[0].checks, ChecksState::Success);
+        assert_eq!(status[0].failing_checks.as_deref(), Some(&[][..]));
     }
 
     #[test]
