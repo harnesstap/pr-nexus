@@ -45,6 +45,12 @@ pub const FULL_EVERY_HOURS: i64 = 6;
 /// only the ones whose checks or mergeability are still moving.
 pub const ROLLUP_EVERY_MINUTES: i64 = 30;
 
+/// Bump when the way a pull request's check status is read or derived changes.
+/// It is part of the scope key, so a mark written by an older build no longer
+/// matches: the next sync reads every open row's status again instead of
+/// trusting a cached one for up to [`ROLLUP_EVERY_MINUTES`].
+pub const STATUS_REV: u32 = 2;
+
 /// Lets a progress update through at most once per `every`.
 #[derive(Debug, Clone)]
 pub struct Throttle {
@@ -306,10 +312,11 @@ pub fn scope_key(scope: &TrackedScope) -> String {
     orgs.sort();
     orgs.dedup();
     format!(
-        "{}|{}|{}",
+        "{}|{}|{}|status{}",
         scope.viewer_login.to_ascii_lowercase(),
         scope.include_personal,
-        orgs.join(",")
+        orgs.join(","),
+        STATUS_REV
     )
 }
 
@@ -779,10 +786,13 @@ fn sync_bucket(
     };
     let full = matches!(plan, SyncPlan::Full(_));
     // A status read happened for every open row of this bucket lately: an
-    // unchanged, settled row can keep its stored status.
-    let statuses_fresh = mark.as_ref().is_some_and(|mark| {
-        mark.scope == key && now - mark.rollup_at < Duration::minutes(ROLLUP_EVERY_MINUTES)
-    });
+    // unchanged, settled row can keep its stored status. A full sync never
+    // trusts that: it exists to reconcile, and it moves the mark's rollup time
+    // to now, so skipping here would make a stale status look fresh.
+    let statuses_fresh = !full
+        && mark.as_ref().is_some_and(|mark| {
+            mark.scope == key && now - mark.rollup_at < Duration::minutes(ROLLUP_EVERY_MINUTES)
+        });
 
     // Rows as they are now (an earlier bucket of this sync may have written):
     // their status and involvement fill in for what a search page lacks.
@@ -2111,10 +2121,30 @@ mod tests {
         assert!(!row(&store, account, 1).hidden);
     }
 
-    /// A full sync soon after the last status read skips unchanged, settled
-    /// rows; a changed one is read again.
+    /// A full sync reconciles: it reads every open row's status again, even
+    /// right after a status read and with `updatedAt` unchanged. Otherwise a
+    /// status cached by an older build would stay, and the mark would still
+    /// move its rollup time to now.
     #[test]
-    fn a_fresh_full_sync_skips_unchanged_settled_rows() {
+    fn a_full_sync_reads_every_open_row_again() {
+        let (_dir, store, account) = open_store();
+        let rows = vec![
+            pr("M1", "acme", 1, Involvement::AUTHOR),
+            pr("M2", "acme", 2, Involvement::AUTHOR),
+        ];
+        let first = fake(rows.clone(), Vec::new());
+        sync_account(&store, &first, account, SyncKind::Full, ts(30)).unwrap();
+        let second = fake(rows.clone(), Vec::new());
+        sync_account(&store, &second, account, SyncKind::Full, ts(40)).unwrap();
+        let mut asked = second.status_asked.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, vec!["M1".to_owned(), "M2".to_owned()]);
+    }
+
+    /// An incremental pass soon after a status read still skips an unchanged,
+    /// settled row; a changed one is read again.
+    #[test]
+    fn a_fresh_incremental_sync_skips_unchanged_settled_rows() {
         let (_dir, store, account) = open_store();
         let rows = vec![
             pr("M1", "acme", 1, Involvement::AUTHOR),
@@ -2125,19 +2155,105 @@ mod tests {
         let mut moved = rows;
         moved[1].pull_request.updated_at = ts(35);
         let second = fake(moved, Vec::new());
-        sync_account(&store, &second, account, SyncKind::Full, ts(40)).unwrap();
+        sync_account(&store, &second, account, SyncKind::Scheduled, ts(40)).unwrap();
         assert_eq!(*second.status_asked.lock().unwrap(), vec!["M2".to_owned()]);
-        // Past the rollup interval every row is read again.
+        // Past the rollup interval every open row is read again, search hit or not.
         let third = fake(vec![pr("M1", "acme", 1, Involvement::AUTHOR)], Vec::new());
         sync_account(
             &store,
             &third,
             account,
-            SyncKind::Full,
+            SyncKind::Scheduled,
             ts(40 + ROLLUP_EVERY_MINUTES),
         )
         .unwrap();
-        assert_eq!(*third.status_asked.lock().unwrap(), vec!["M1".to_owned()]);
+        let mut asked = third.status_asked.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, vec!["M1".to_owned(), "M2".to_owned()]);
+    }
+
+    fn red_then_green_rows() -> (Vec<SyncedPullRequest>, FailingCheck) {
+        let lint = FailingCheck {
+            name: "lint".into(),
+            conclusion: FailingConclusion::Cancelled,
+            url: Some("https://github.com/acme/widgets/actions/runs/7".into()),
+        };
+        (vec![pr("M1", "acme", 1, Involvement::AUTHOR)], lint)
+    }
+
+    /// A check re-run does not bump the pull request's `updatedAt`. A row that
+    /// an older build cached as failing must turn green on the next full sync
+    /// even though the last status read was minutes ago.
+    #[test]
+    fn a_cached_failure_turns_green_on_a_full_sync_with_unchanged_updated_at() {
+        let (_dir, store, account) = open_store();
+        let (rows, lint) = red_then_green_rows();
+        let red = PrStatus {
+            failing_checks: Some(vec![lint]),
+            ..status("M1", ChecksState::Failure)
+        };
+        let first = Fake {
+            status: vec![red],
+            ..fake(rows.clone(), Vec::new())
+        };
+        sync_account(&store, &first, account, SyncKind::Full, ts(30)).unwrap();
+        let id = row(&store, account, 1).id;
+        assert_eq!(row(&store, account, 1).checks, ChecksState::Failure);
+        assert!(store.failing_checks(id).unwrap().is_some());
+
+        let green = PrStatus {
+            failing_checks: Some(Vec::new()),
+            ..status("M1", ChecksState::Success)
+        };
+        let second = Fake {
+            status: vec![green],
+            ..fake(rows, Vec::new())
+        };
+        sync_account(&store, &second, account, SyncKind::Full, ts(40)).unwrap();
+        assert_eq!(*second.status_asked.lock().unwrap(), vec!["M1".to_owned()]);
+        assert_eq!(row(&store, account, 1).checks, ChecksState::Success);
+        assert_eq!(store.failing_checks(id).unwrap(), None);
+    }
+
+    /// A mark written before [`STATUS_REV`] moved does not vouch for the
+    /// statuses it cached: the next ordinary sync reads them all again, with
+    /// no manual reset.
+    #[test]
+    fn a_mark_from_an_older_status_revision_forces_a_status_read() {
+        let (_dir, store, account) = open_store();
+        let (rows, lint) = red_then_green_rows();
+        let red = PrStatus {
+            failing_checks: Some(vec![lint]),
+            ..status("M1", ChecksState::Failure)
+        };
+        let first = Fake {
+            status: vec![red],
+            ..fake(rows.clone(), Vec::new())
+        };
+        sync_account(&store, &first, account, SyncKind::Full, ts(30)).unwrap();
+        let id = row(&store, account, 1).id;
+
+        // What an older build left behind: the same mark, minus the revision.
+        let mut mark = settings::sync_mark(&store).unwrap().unwrap();
+        mark.scope = mark
+            .scope
+            .rsplit_once("|status")
+            .map(|(old, _)| old.to_owned())
+            .unwrap();
+        settings::set_sync_mark(&store, &mark).unwrap();
+
+        let green = PrStatus {
+            failing_checks: Some(Vec::new()),
+            ..status("M1", ChecksState::Success)
+        };
+        let second = Fake {
+            status: vec![green],
+            ..fake(rows, Vec::new())
+        };
+        sync_account(&store, &second, account, SyncKind::Scheduled, ts(40)).unwrap();
+        assert_eq!(*second.status_asked.lock().unwrap(), vec!["M1".to_owned()]);
+        assert_eq!(row(&store, account, 1).checks, ChecksState::Success);
+        assert_eq!(store.failing_checks(id).unwrap(), None);
     }
 
     /// An on-demand review search adds its terms, stores and checks what it
