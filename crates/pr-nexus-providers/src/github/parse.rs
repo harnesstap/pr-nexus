@@ -461,7 +461,7 @@ pub(crate) fn parse_viewer_teams(body: &Value) -> Result<Vec<TeamRef>, ProviderE
 /// Failing checks on the head commit. `None` when this payload has no
 /// `contexts` field, so a caller leaves the cache alone. An empty list means
 /// the rollup is not failing, or it failed without a named check. A cancelled
-/// or failed run superseded by a later run of the same name is not kept.
+/// or failed run superseded by a later run of the same check is not kept.
 fn failing_checks(node: &Value) -> Option<Vec<FailingCheck>> {
     failing_checks_from_rollup(node.pointer("/commits/nodes/0/commit/statusCheckRollup")?)
 }

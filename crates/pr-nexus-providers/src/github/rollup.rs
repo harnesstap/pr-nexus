@@ -1,10 +1,12 @@
-//! Latest check per name on a status rollup.
+//! Latest check per workflow and name on a status rollup.
 //!
 //! GitHub's `statusCheckRollup` lists every check run on the head SHA, including
 //! cancelled or failed attempts that a later run of the same name replaced. The
 //! rollup `state` stays `FAILURE` in that case, even when the pull request page
-//! shows the later success. We keep one context per name, the most recently
-//! started or completed, and derive the list state from those.
+//! shows the later success. We keep one context per check-run source (the check
+//! suite app and workflow, when GitHub sent them) and name, or per commit-status
+//! context name, taking the most recently started or completed, and derive the
+//! list state from those.
 
 use chrono::{DateTime, Utc};
 use pr_nexus_core::checks::{FailingCheck, FailingConclusion};
@@ -13,16 +15,17 @@ use serde_json::Value;
 
 use std::collections::HashMap;
 
-/// Combined state from the latest run of each check name.
+/// Combined state from the latest run of each check.
 ///
 /// A rollup that GitHub already reports as success, pending, or expected is
 /// kept: the pull request page is then green or still running. A failing or
-/// error rollup is recomputed from the latest run of each name, so a cancelled
-/// or failed attempt superseded by a later success does not stay red. When the
-/// `contexts` connection is missing, this is the rollup `state` as GitHub sent
-/// it. When the page of contexts is short of `totalCount` and the latest runs
-/// we can see all passed, a failing rollup is kept so a truncated page cannot
-/// turn red into green.
+/// error rollup is recomputed from the latest run of each source and name, so
+/// a cancelled or failed attempt superseded by a later success of the same
+/// check does not stay red. Two workflows (or apps) that share a job name stay
+/// distinct. When the `contexts` connection is missing, this is the rollup
+/// `state` as GitHub sent it. When the page of contexts is short of
+/// `totalCount` and the latest runs we can see all passed, a failing rollup is
+/// kept so a truncated page cannot turn red into green.
 pub(super) fn checks_state_from_rollup(rollup: &Value) -> ChecksState {
     let reported = rollup
         .get("state")
@@ -79,9 +82,9 @@ pub(super) fn checks_state_from_rollup(rollup: &Value) -> ChecksState {
     }
 }
 
-/// Failing checks among the latest run of each name. `None` when `contexts` is
-/// missing, so a caller leaves the cache alone. An empty list means the rollup
-/// is not failing, or it failed without a named check.
+/// Failing checks among the latest run of each source and name. `None` when
+/// `contexts` is missing, so a caller leaves the cache alone. An empty list
+/// means the rollup is not failing, or it failed without a named check.
 pub(super) fn failing_checks_from_rollup(rollup: &Value) -> Option<Vec<FailingCheck>> {
     let contexts = rollup.get("contexts")?;
     if !matches!(
@@ -105,21 +108,22 @@ pub(super) fn failing_checks_from_rollup(rollup: &Value) -> Option<Vec<FailingCh
     Some(out)
 }
 
-/// One node per check name: the latest, when every run of that name has a
-/// timestamp. Names with no times at all are left as they arrived, so a
-/// payload without `startedAt` / `completedAt` does not drop a failure.
+/// One node per check-run source and name, or per commit-status context: the
+/// latest, when every run in that group has a timestamp. Groups with no times
+/// at all are left as they arrived, so a payload without `startedAt` /
+/// `completedAt` does not drop a failure.
 pub(super) fn latest_context_nodes(nodes: &[Value]) -> Vec<&Value> {
-    let mut recency_by_name: HashMap<&str, DateTime<Utc>> = HashMap::new();
-    let mut dated: HashMap<&str, bool> = HashMap::new();
+    let mut recency_by_key: HashMap<ContextKey, DateTime<Utc>> = HashMap::new();
+    let mut dated: HashMap<ContextKey, bool> = HashMap::new();
     for node in nodes {
-        let Some(name) = context_name(node) else {
+        let Some(key) = context_key(node) else {
             continue;
         };
-        let dated_name = dated.entry(name).or_insert(false);
+        let dated_key = dated.entry(key.clone()).or_insert(false);
         if let Some(recency) = context_recency(node) {
-            *dated_name = true;
-            recency_by_name
-                .entry(name)
+            *dated_key = true;
+            recency_by_key
+                .entry(key)
                 .and_modify(|kept| {
                     if recency > *kept {
                         *kept = recency;
@@ -129,21 +133,21 @@ pub(super) fn latest_context_nodes(nodes: &[Value]) -> Vec<&Value> {
         }
     }
 
-    let mut chosen: HashMap<&str, usize> = HashMap::new();
-    let mut keep_all: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut chosen: HashMap<ContextKey, usize> = HashMap::new();
+    let mut keep_all: HashMap<ContextKey, Vec<usize>> = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
-        let Some(name) = context_name(node) else {
+        let Some(key) = context_key(node) else {
             continue;
         };
-        if !dated.get(name).copied().unwrap_or(false) {
-            keep_all.entry(name).or_default().push(index);
+        if !dated.get(&key).copied().unwrap_or(false) {
+            keep_all.entry(key).or_default().push(index);
             continue;
         }
         let Some(recency) = context_recency(node) else {
             continue;
         };
-        if recency_by_name.get(name) == Some(&recency) {
-            chosen.insert(name, index);
+        if recency_by_key.get(&key) == Some(&recency) {
+            chosen.insert(key, index);
         }
     }
 
@@ -155,6 +159,61 @@ pub(super) fn latest_context_nodes(nodes: &[Value]) -> Vec<&Value> {
     indices.into_iter().map(|index| &nodes[index]).collect()
 }
 
+/// A check run is keyed by its suite app and workflow, when present, plus the
+/// job name. A commit status is keyed only by its context name. Missing suite
+/// fields fall back to the job name so older payloads still group re-runs.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct ContextKey {
+    kind: ContextKind,
+    name: String,
+    source: Option<CheckSource>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum ContextKind {
+    CheckRun,
+    Status,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct CheckSource {
+    app: Option<String>,
+    workflow: Option<String>,
+}
+
+fn context_key(node: &Value) -> Option<ContextKey> {
+    match node.get("__typename").and_then(Value::as_str) {
+        Some("CheckRun") => {
+            let name = trim_field(node.get("name"))?;
+            let app = trim_field(node.pointer("/checkSuite/app/slug"));
+            let workflow = trim_field(node.pointer("/checkSuite/workflowRun/workflow/name"));
+            let source = match (app, workflow) {
+                (None, None) => None,
+                (app, workflow) => Some(CheckSource { app, workflow }),
+            };
+            Some(ContextKey {
+                kind: ContextKind::CheckRun,
+                name,
+                source,
+            })
+        }
+        Some("StatusContext") => Some(ContextKey {
+            kind: ContextKind::Status,
+            name: trim_field(node.get("context"))?,
+            source: None,
+        }),
+        _ => None,
+    }
+}
+
+fn trim_field(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
 pub(super) fn checks_state(value: &str) -> ChecksState {
     match value {
         "SUCCESS" => ChecksState::Success,
@@ -163,22 +222,6 @@ pub(super) fn checks_state(value: &str) -> ChecksState {
         "ERROR" => ChecksState::Error,
         "EXPECTED" => ChecksState::Expected,
         _ => ChecksState::None,
-    }
-}
-
-fn context_name(node: &Value) -> Option<&str> {
-    match node.get("__typename").and_then(Value::as_str) {
-        Some("CheckRun") => node
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty()),
-        Some("StatusContext") => node
-            .get("context")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty()),
-        _ => None,
     }
 }
 
@@ -256,7 +299,19 @@ mod tests {
     use serde_json::json;
 
     fn run(name: &str, conclusion: &str, started: &str, completed: &str, url: &str) -> Value {
-        json!({
+        run_in(None, None, name, conclusion, started, completed, url)
+    }
+
+    fn run_in(
+        app: Option<&str>,
+        workflow: Option<&str>,
+        name: &str,
+        conclusion: &str,
+        started: &str,
+        completed: &str,
+        url: &str,
+    ) -> Value {
+        let mut node = json!({
             "__typename": "CheckRun",
             "name": name,
             "status": "COMPLETED",
@@ -264,7 +319,19 @@ mod tests {
             "startedAt": started,
             "completedAt": completed,
             "detailsUrl": url,
-        })
+        });
+        if app.is_none() && workflow.is_none() {
+            return node;
+        }
+        let mut suite = json!({});
+        if let Some(app) = app {
+            suite["app"] = json!({ "slug": app });
+        }
+        if let Some(workflow) = workflow {
+            suite["workflowRun"] = json!({ "workflow": { "name": workflow } });
+        }
+        node["checkSuite"] = suite;
+        node
     }
 
     fn rollup(state: &str, nodes: Vec<Value>, total: Option<u64>) -> Value {
@@ -426,6 +493,73 @@ mod tests {
             Some(101),
         );
         assert_eq!(checks_state_from_rollup(&body), ChecksState::Failure);
+        assert_eq!(failing_checks_from_rollup(&body).as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn a_later_success_in_another_workflow_does_not_hide_a_failure() {
+        let body = rollup(
+            "FAILURE",
+            vec![
+                run_in(
+                    Some("github-actions"),
+                    Some("ci"),
+                    "build",
+                    "FAILURE",
+                    "2026-12-07T12:00:00Z",
+                    "2026-12-07T12:00:20Z",
+                    "https://github.com/acme/widgets/actions/runs/1",
+                ),
+                run_in(
+                    Some("github-actions"),
+                    Some("release"),
+                    "build",
+                    "SUCCESS",
+                    "2026-12-07T12:10:00Z",
+                    "2026-12-07T12:10:20Z",
+                    "https://github.com/acme/widgets/actions/runs/2",
+                ),
+            ],
+            Some(2),
+        );
+        assert_eq!(checks_state_from_rollup(&body), ChecksState::Failure);
+        let checks = failing_checks_from_rollup(&body).unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].name, "build");
+        assert_eq!(checks[0].conclusion, FailingConclusion::Failure);
+        assert_eq!(
+            checks[0].url.as_deref(),
+            Some("https://github.com/acme/widgets/actions/runs/1")
+        );
+    }
+
+    #[test]
+    fn a_later_success_in_the_same_workflow_still_supersedes() {
+        let body = rollup(
+            "FAILURE",
+            vec![
+                run_in(
+                    Some("github-actions"),
+                    Some("Guidelines"),
+                    "Check For Successful Deploy",
+                    "CANCELLED",
+                    "2026-12-07T12:40:55Z",
+                    "2026-12-07T12:40:56Z",
+                    "https://github.com/acme/widgets/actions/runs/1",
+                ),
+                run_in(
+                    Some("github-actions"),
+                    Some("Guidelines"),
+                    "Check For Successful Deploy",
+                    "SUCCESS",
+                    "2026-12-07T13:14:29Z",
+                    "2026-12-07T13:14:55Z",
+                    "https://github.com/acme/widgets/actions/runs/2",
+                ),
+            ],
+            Some(2),
+        );
+        assert_eq!(checks_state_from_rollup(&body), ChecksState::Success);
         assert_eq!(failing_checks_from_rollup(&body).as_deref(), Some(&[][..]));
     }
 

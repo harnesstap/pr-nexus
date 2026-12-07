@@ -57,7 +57,7 @@ fragment PrFields on PullRequest {
             totalCount
             nodes {
               __typename
-              ... on CheckRun { name status conclusion detailsUrl startedAt completedAt }
+              ... on CheckRun { name status conclusion detailsUrl startedAt completedAt checkSuite { app { slug } workflowRun { workflow { name } } } }
               ... on StatusContext { context state targetUrl createdAt }
             }
           }
