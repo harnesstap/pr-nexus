@@ -396,7 +396,7 @@ export interface TargetMatch {
 
 /** A non-blocking warning about the PR itself, e.g. it is still a draft. */
 export interface PrWarning {
-  kind: "draft" | "checks" | "behind";
+  kind: "draft" | "checks" | "behind" | "pending";
   pr_id: number;
   number: number;
   message: string;
@@ -443,6 +443,8 @@ export interface BulkRequest {
   notes?: { pr_id: number; text: string }[];
   /** Mark draft PRs ready for review just before their messages are posted. */
   mark_ready?: boolean;
+  /** PRs whose running checks the user chose to send past ("Send anyway"). Nothing else is let through. */
+  allow_pending?: number[];
 }
 
 export interface GroupChannelChoice {
@@ -513,7 +515,8 @@ export interface BulkCard {
 
 export interface BulkPreview {
   cards: BulkCard[];
-  skipped: { pr: BulkPr; detail: string }[];
+  /** `pending_checks` names the running checks when they are the only reason; the dialog offers "Send anyway". */
+  skipped: { pr: BulkPr; detail: string; pending_checks?: string[] }[];
   /** Drafts and failing checks. Both are notes; the PR is still sent. */
   pr_warnings: PrWarning[];
   /** CODEOWNERS lines this plan covers, or explains with a hint. */
@@ -1252,8 +1255,10 @@ export interface Api {
   /**
    * `note` is appended after a blank line; see `withNote`. `action` is what the
    * preview showed: the send refuses (`conflict`) when the plan no longer matches.
+   * Running checks refuse with kind `checks_pending`; `allowPending` is the
+   * "Send anyway" click and lets only that through.
    */
-  sendReview(prId: number, target: ReviewTarget, teams: string[], note?: string, action?: string, markReady?: boolean): Promise<SlackIndicator>;
+  sendReview(prId: number, target: ReviewTarget, teams: string[], note?: string, action?: string, markReady?: boolean, allowPending?: boolean): Promise<SlackIndicator>;
   bulkPreview(request: BulkRequest): Promise<BulkPreview>;
   sendBulk(request: BulkRequest, fingerprints: string[]): Promise<BulkResult>;
   /** Pull requests whose bump is due. Does not post. */
@@ -1470,8 +1475,8 @@ export const tauriApi: Api = {
     invoke("review_preview", { prId, target, ...(cachedNames === undefined ? {} : { cachedNames }) }),
   searchSlackTargets: (query) => invoke("slack_search_targets", { query }),
   slackChannelNames: (channels) => invoke("slack_channel_names", { channels }),
-  sendReview: (prId, target, teams, note, action, markReady) =>
-    invoke("send_review", { prId, target, teams, note: note?.trim() ? note : null, action: action ?? null, markReady: markReady ?? false }),
+  sendReview: (prId, target, teams, note, action, markReady, allowPending) =>
+    invoke("send_review", { prId, target, teams, note: note?.trim() ? note : null, action: action ?? null, markReady: markReady ?? false, allowPending: allowPending ?? false }),
   bulkPreview: (request) => invoke("bulk_preview", { request }),
   sendBulk: (request, fingerprints) => invoke("send_bulk", { request, fingerprints }),
   dueBumps: () => invoke("due_bumps"),

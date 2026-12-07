@@ -9,6 +9,7 @@ import type { Toast } from "../list/model";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { DraftWarning } from "./DraftWarning";
 import { noteMarkedReady, resyncAfterFailedSend } from "./readyOnSend";
+import { PendingChecksNote, pendingChecksMessage } from "./pendingChecks";
 import { Mrkdwn } from "./mrkdwn";
 import { CheckNotes, GroupedRequest, needsGroupSends, withNote } from "./OwnerGroups";
 import { peekReviewPrefetch } from "./reviewPrefetch";
@@ -61,12 +62,14 @@ function hasDraft(preview: ReviewPreview): boolean {
   return preview.pr_warnings.some((warning) => warning.kind === "draft");
 }
 
-function sendLabel(phase: DraftPhase, bump: boolean): string {
+/** `anyway` is the second click after running checks stopped the first. */
+function sendLabel(phase: DraftPhase, bump: boolean, anyway: boolean): string {
   switch (phase) {
     case "draft":
-      return bump ? "Mark ready & bump" : "Mark ready & send";
+      return `${bump ? "Mark ready & bump" : "Mark ready & send"}${anyway ? " anyway" : ""}`;
     case "marking":
     case "ready":
+      if (anyway) return bump ? "Bump anyway" : "Send anyway";
       return bump ? "Bump in thread" : "Send request";
     default: {
       const unexpected: never = phase;
@@ -98,6 +101,8 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
   const [note, setNote] = useState("");
   /** The send went through but its link is unknown: never offer a resend. */
   const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
+  /** Running checks stopped the first click for this channel. The next click sends anyway. */
+  const [pendingChecks, setPendingChecks] = useState<{ message: string; target: ReviewTarget } | null>(null);
   /** `true` when several CODEOWNERS lines each need their own send. */
   const [groupsMode, setGroupsMode] = useState(false);
   const picked = useRef(false);
@@ -338,6 +343,7 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
       return;
     }
     picked.current = true;
+    setPendingChecks(null);
     setNaming(false);
     setTarget(next);
     setChosen(choice);
@@ -371,25 +377,31 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
     // A draft is marked ready for review by the send itself (§7.7).
     const marks = phase === "draft";
     try {
-      const sent = await api.sendReview(row.id, preview.target, chosen?.teams.length ? chosen.teams : teams, note, preview.action, marks);
+      const sent = await api.sendReview(row.id, preview.target, chosen?.teams.length ? chosen.teams : teams, note, preview.action, marks, confirmedPending);
       if (marks) {
         noteMarkedReady([row.id], onReady);
       }
       onSent(sent);
     } catch (err) {
-      if (err && typeof err === "object" && (err as { kind?: unknown }).kind === "sent_unconfirmed") {
+      const stopped = pendingChecksMessage(err);
+      if (stopped !== null) {
+        // Nothing was sent or marked. The next click on this same preview sends anyway.
+        setPendingChecks({ message: stopped, target: preview.target });
+      } else if (err && typeof err === "object" && (err as { kind?: unknown }).kind === "sent_unconfirmed") {
         setUnconfirmed(errorMessage(err));
       } else {
         setError(errorMessage(err));
       }
       setSending(false);
-      if (marks) {
+      if (marks && stopped === null) {
         void resyncAfterFailedSend(api, row.id, onReady);
       }
     }
   }
 
   const bump = preview?.action === "bump";
+  /** The first click was stopped for the channel the preview shows now; any other channel starts over. */
+  const confirmedPending = pendingChecks !== null && preview !== null && sameDestination(pendingChecks.target, preview.target);
   const expired = preview ? expiredSignIn(preview.target, workspaces) : null;
   /** Old threads in channels the teams were remapped away from (§7.11). */
   const previous = (choices ?? []).filter((choice) => choice.source === "previous");
@@ -513,6 +525,7 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
           </div>
         )}
         {error && <p className="mt-3 text-rose-300">{error}</p>}
+        {pendingChecks && confirmedPending && <PendingChecksNote message={pendingChecks.message} button={sendLabel(phase, Boolean(bump), true)} bump={Boolean(bump)} />}
         {unconfirmed && (
           <p className="mt-3 text-amber-300" role="status">
             {unconfirmed}
@@ -528,7 +541,7 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
             disabled={!preview || !preview.signed_in || expired !== null || sending || phase === "marking" || naming || unconfirmed !== null}
             onClick={() => void send()}
           >
-            {sending ? "Sending…" : sendLabel(phase, Boolean(bump))}
+            {sending ? "Sending…" : sendLabel(phase, Boolean(bump), confirmedPending)}
           </button>
         </footer>
           </>

@@ -126,7 +126,7 @@ pub struct ReviewPreview {
 /// A non-blocking warning about a PR in a review-request preview.
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct PrWarning {
-    /// `draft`, `checks` or `behind`.
+    /// `draft`, `checks`, `behind` or `pending`.
     pub kind: String,
     pub pr_id: i64,
     pub number: u64,
@@ -174,6 +174,19 @@ pub fn pr_warnings(pr: &PullRequest) -> Vec<PrWarning> {
         });
     }
     warnings
+}
+
+/// The note for a PR the user chose to send while its checks still run.
+pub fn pending_warning(pr: &PullRequest) -> PrWarning {
+    PrWarning {
+        kind: "pending".into(),
+        pr_id: pr.id.0,
+        number: pr.number,
+        message: format!(
+            "#{} still has checks running. It will be sent anyway.",
+            pr.number
+        ),
+    }
 }
 
 /// Slack accounts, newest last.
@@ -1163,6 +1176,7 @@ pub async fn send_review(
     note: Option<String>,
     action: Option<String>,
     mark_ready: Option<bool>,
+    allow_pending: Option<bool>,
 ) -> Result<SlackIndicator, AppError> {
     let state = app.inner().clone();
     blocking::run(move || {
@@ -1170,6 +1184,7 @@ pub async fn send_review(
             note: note.as_deref(),
             previewed: action.as_deref(),
             mark_ready: mark_ready.unwrap_or(false),
+            allow_pending: allow_pending.unwrap_or(false),
         };
         review::send_with(
             &state,

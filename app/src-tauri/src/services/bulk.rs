@@ -77,6 +77,11 @@ pub struct BulkRequest {
     /// go out (§7.9). Off for agents: marking ready is a GitHub write.
     #[serde(default)]
     pub mark_ready: bool,
+    /// Pull requests whose pending checks the user chose to send past. Only a
+    /// pending check is let through for them; every other blocker stays. Off
+    /// for agents.
+    #[serde(default)]
+    pub allow_pending: Vec<i64>,
 }
 
 /// A note the sender added for one pull request. Blank notes change nothing.
@@ -173,6 +178,9 @@ pub struct BulkGroup {
 pub struct BulkSkip {
     pub pr: BulkPr,
     pub detail: String,
+    /// The checks still running when they are the only reason it was left
+    /// out. The dialog offers "Send anyway" for these.
+    pub pending_checks: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
@@ -569,7 +577,7 @@ pub fn preview_with(
 ) -> Result<BulkPreview, AppError> {
     let started = std::time::Instant::now();
     let (plan, prs, moved, groups) = plan_request(state, chats, vcs, request, Fresh::Cached)?;
-    let preview = preview_dto(state, &plan, &prs, &moved, request.cached_names, groups)?;
+    let preview = preview_dto(state, &plan, &prs, &moved, request, groups)?;
     tracing::debug!(
         prs = request.pr_ids.len(),
         cards = preview.cards.len(),
@@ -851,6 +859,11 @@ fn plan_inputs(
                     continue;
                 }
             }
+        };
+        let blocked = if request.allow_pending.contains(&pr.id.0) {
+            without_pending_checks(blocked)
+        } else {
+            blocked
         };
         if let Some(reasons) = blocked {
             skipped.push(skip(if reasons.is_empty() {
@@ -1492,6 +1505,44 @@ fn is_failing_check(reason: &str) -> bool {
     matches!(bucket, "fail" | "cancel" | "timeout" | "action_required")
 }
 
+/// `check <name> is pending`: the name.
+fn pending_check_name(reason: &str) -> Option<&str> {
+    reason
+        .strip_prefix("check ")?
+        .strip_suffix(" is pending")
+        .filter(|name| !name.is_empty())
+}
+
+/// The checks still running when a skip detail (`Blocked: a; b`) has nothing
+/// else in it. Empty when any other reason is there too.
+pub(crate) fn pending_only(detail: &str) -> Vec<String> {
+    let reasons = detail.strip_prefix("Blocked: ").unwrap_or(detail);
+    let names: Vec<&str> = reasons.split("; ").filter_map(pending_check_name).collect();
+    if !names.is_empty() && names.len() == reasons.split("; ").count() {
+        names.into_iter().map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// `blocked` without its pending checks, for a pull request the user chose to
+/// send anyway. Nothing left means nothing blocks. Any other reason stays.
+pub(crate) fn without_pending_checks(blocked: Option<String>) -> Option<String> {
+    let text = blocked?;
+    if text.is_empty() {
+        return Some(text);
+    }
+    let rest: Vec<&str> = text
+        .split("; ")
+        .filter(|reason| pending_check_name(reason).is_none())
+        .collect();
+    if rest.is_empty() {
+        None
+    } else {
+        Some(rest.join("; "))
+    }
+}
+
 /// A session cache entry was stored after this filter. Apply it again so an
 /// entry recorded as only a failing check does not keep the PR out.
 fn soften_cached_block(blocked: &Option<String>) -> Option<String> {
@@ -1518,9 +1569,10 @@ fn preview_dto(
     plan: &BatchPlan,
     prs: &[PullRequest],
     moved: &[Moved],
-    cached_names: bool,
+    request: &BulkRequest,
     groups: Vec<BulkGroup>,
 ) -> Result<BulkPreview, AppError> {
+    let cached_names = request.cached_names;
     let workspaces = route::workspaces(&state.store)?;
     let mut cards = Vec::new();
     for card in &plan.cards {
@@ -1575,11 +1627,21 @@ fn preview_dto(
         .flat_map(|message| message.items.iter())
         .map(|item| item.pr.id.0)
         .collect();
-    let pr_warnings = prs
+    let mut pr_warnings: Vec<PrWarning> = prs
         .iter()
         .flat_map(crate::slack::pr_warnings)
         .filter(|warning| warning.kind == "draft" || sent.contains(&warning.pr_id))
         .collect();
+    // A PR the user chose to send past its running checks says so on the card.
+    pr_warnings.extend(
+        prs.iter()
+            .filter(|pr| {
+                pr.checks == pr_nexus_core::domain::ChecksState::Pending
+                    && request.allow_pending.contains(&pr.id.0)
+                    && sent.contains(&pr.id.0)
+            })
+            .map(crate::slack::pending_warning),
+    );
     let names_pending = cached_names
         && crate::slack::names_pending(
             state,
@@ -1598,6 +1660,7 @@ fn preview_dto(
             .iter()
             .map(|skip| BulkSkip {
                 pr: pr_dto_by_id(prs, skip.pr, &skip.title),
+                pending_checks: pending_only(&skip.detail),
                 detail: skip.detail.clone(),
             })
             .collect(),
@@ -1704,8 +1767,43 @@ fn pr_dto_by_id(prs: &[PullRequest], id: PrId, title: &str) -> BulkPr {
 #[cfg(test)]
 mod draft_tests {
     use super::{
-        BEHIND_REASON, BumpNote, DRAFT_REASON, note_block, slack_skip_detail, soften_cached_block,
+        BEHIND_REASON, BumpNote, DRAFT_REASON, note_block, pending_only, slack_skip_detail,
+        soften_cached_block, without_pending_checks,
     };
+
+    #[test]
+    fn pending_checks_are_told_apart_from_every_other_reason() {
+        assert_eq!(pending_only("Blocked: check ci is pending"), ["ci"]);
+        assert_eq!(
+            pending_only("Blocked: check ci is pending; check lint is pending"),
+            ["ci", "lint"]
+        );
+        assert_eq!(pending_only("check ci is pending"), ["ci"]);
+        assert!(pending_only("Blocked: check ci is pending; PR has merge conflicts").is_empty());
+        assert!(pending_only("Blocked: PR has merge conflicts").is_empty());
+        assert!(pending_only("Not open").is_empty());
+        assert!(pending_only("Blocked").is_empty());
+    }
+
+    #[test]
+    fn sending_anyway_lets_only_pending_checks_through() {
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(without_pending_checks(None), None);
+        assert_eq!(without_pending_checks(some("check ci is pending")), None);
+        assert_eq!(
+            without_pending_checks(some("check ci is pending; check lint is pending")),
+            None
+        );
+        assert_eq!(
+            without_pending_checks(some("check ci is pending; PR has merge conflicts")),
+            some("PR has merge conflicts")
+        );
+        assert_eq!(
+            without_pending_checks(some("human reviewer ann requested changes")),
+            some("human reviewer ann requested changes")
+        );
+        assert_eq!(without_pending_checks(some("")), some(""));
+    }
 
     #[test]
     fn a_draft_or_failing_check_does_not_block_but_other_reasons_still_do() {

@@ -1230,3 +1230,134 @@ test("a grouped send that fails on the second card drops the posted card, and a 
   expect(calls.sent.map(([target]) => target.channel_id)).toEqual(["C0ACME0001", "C0ACME0003", "C0ACME0003"]);
   expect(indicators[0].channel_id).toBe("C0ACME0003");
 });
+
+const checksRunning = { kind: "checks_pending", message: "Check ci is still running. Nothing was sent." };
+
+test("running checks stop the first click, say which, and Send anyway sends to the same channel", async () => {
+  const allowed: (boolean | undefined)[] = [];
+  const { api, calls } = fake({
+    sendReview: (_id: number, target: ReviewTarget, _teams: string[], _note?: string, _action?: string, _mark?: boolean, allowPending?: boolean) => {
+      allowed.push(allowPending);
+      if (!allowPending) return Promise.reject(checksRunning);
+      calls.sent.push([target, []]);
+      return Promise.resolve({ requested_at: "2026-10-26T12:00:00Z", last_bumped_at: null, bump_count: 0, workspace: target.workspace, channel_id: target.channel_id, channel_name: target.channel_name, permalink: null, root_ts: "1.0", source: "app" } as SlackIndicator);
+    },
+  });
+  const sent: SlackIndicator[] = [];
+  render(<ReviewDialog api={api} row={row} onClose={() => undefined} onOpen={() => undefined} onSent={(item) => sent.push(item)} />);
+  await screen.findByLabelText("Message preview");
+  fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+  const note = await screen.findByRole("status", { name: "Checks running" });
+  expect(note).toHaveTextContent("Check ci is still running. Nothing was sent.");
+  expect(note).toHaveTextContent("Click “Send anyway” to request the review now.");
+  expect(sent).toHaveLength(0);
+  expect(screen.getByLabelText("Message preview")).toHaveTextContent("#platform");
+  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(allowed).toEqual([false, true]);
+  expect(calls.sent[0]?.[0].channel_id).toBe("C0123456789");
+});
+
+test("a bump asks Bump anyway, and a draft keeps Mark ready & send in the label", async () => {
+  const bumpPreview = (_id: number, target: ReviewTarget): Promise<ReviewPreview> =>
+    Promise.resolve({ target, action: "bump", text: "Bump", warnings: [], pr_warnings: [], signed_in: true, bump_count: 1, permalink: null, broadcast: false });
+  const bump = fake({ reviewPreview: bumpPreview, sendReview: () => Promise.reject(checksRunning) });
+  const first = render(<ReviewDialog api={bump.api} row={row} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
+  await screen.findByLabelText("Message preview");
+  fireEvent.click(screen.getByRole("button", { name: "Bump in thread" }));
+  expect(await screen.findByRole("status", { name: "Checks running" })).toHaveTextContent("Click “Bump anyway” to bump the review now.");
+  expect(screen.getByRole("button", { name: "Bump anyway" })).toBeEnabled();
+  first.unmount();
+
+  const marks: (boolean | undefined)[] = [];
+  const { api } = fake({
+    sendReview: (_id: number, _t: ReviewTarget, _teams: string[], _n?: string, _a?: string, mark?: boolean, allowPending?: boolean) => {
+      marks.push(mark);
+      return allowPending ? Promise.resolve({} as SlackIndicator) : Promise.reject(checksRunning);
+    },
+  });
+  render(<ReviewDialog api={api} row={{ ...draftRow, id: 92 }} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
+  await screen.findByLabelText("Message preview");
+  fireEvent.click(screen.getByRole("button", { name: "Mark ready & send" }));
+  await screen.findByRole("status", { name: "Checks running" });
+  expect(screen.getByRole("note", { name: "Draft warning" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Mark ready & send anyway" }));
+  await waitFor(() => expect(marks).toEqual([true, true]));
+});
+
+test("another error is shown as an error and does not turn the button into Send anyway", async () => {
+  const { api } = fake({ sendReview: () => Promise.reject({ kind: "conflict", message: "Blocked: PR has merge conflicts. Nothing was sent." }) });
+  render(<ReviewDialog api={api} row={row} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
+  await screen.findByLabelText("Message preview");
+  fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+  expect(await screen.findByText("Blocked: PR has merge conflicts. Nothing was sent.")).toBeInTheDocument();
+  expect(screen.queryByRole("status", { name: "Checks running" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send anyway" })).not.toBeInTheDocument();
+});
+
+test("picking another channel clears the running-checks confirmation", async () => {
+  const { api } = fake({
+    searchSlackTargets: (query: string) =>
+      Promise.resolve(query === "@grace" ? [{ kind: "member" as const, target: { workspace: "acme", channel_id: "U0ACME0002", channel_name: "Grace Hopper" } }] : []),
+    sendReview: () => Promise.reject(checksRunning),
+  });
+  render(<ReviewDialog api={api} row={row} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
+  await screen.findByLabelText("Message preview");
+  fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+  await screen.findByRole("status", { name: "Checks running" });
+  const box = screen.getByRole("combobox", { name: "Channel or person" });
+  fireEvent.focus(box);
+  fireEvent.change(box, { target: { value: "@grace" } });
+  fireEvent.click(await screen.findByRole("option", { name: /@Grace Hopper/ }));
+  await screen.findByText("New message in @Grace Hopper.");
+  expect(screen.queryByRole("status", { name: "Checks running" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send request" })).toBeInTheDocument();
+});
+
+test("a grouped send stopped by running checks sends nothing, then Send 2 messages anyway posts both cards", async () => {
+  const channel = (channel_id: string, channel_name: string): ReviewTarget => ({ workspace: "acme", channel_id, channel_name });
+  const card = (target: ReviewTarget) => ({
+    target,
+    messages: [{ action: "request" as const, prs: [{ pr_id: 7, number: 42, title: "t", repo: "acme/widgets" }], text: `Please review in #${target.channel_name}`, permalink: null }],
+    warnings: [],
+    signed_in: true,
+    single_top_level: false,
+    can_switch: false,
+    fingerprint: target.channel_id,
+  });
+  const lines = [
+    { pr_id: 7, number: 42, group_id: "a", pattern: "/a/", teams: ["acme/team-a"], selected: "acme/team-a", hint: null, channel_id: "C0ACME0001", workspace: "acme" },
+    { pr_id: 7, number: 42, group_id: "c", pattern: "/c/", teams: ["acme/team-c"], selected: "acme/team-c", hint: null, channel_id: "C0ACME0003", workspace: "acme" },
+  ];
+  const names: Record<string, string> = { C0ACME0001: "team-a", C0ACME0003: "team-c" };
+  const posted: string[] = [];
+  const allowed: (boolean | undefined)[] = [];
+  const { api } = fake({
+    prDetail: () =>
+      Promise.resolve({
+        ...detail,
+        owner_groups: [
+          { id: "a", pattern: "/a/", teams: ["acme/team-a"], users: [], satisfied: false },
+          { id: "c", pattern: "/c/", teams: ["acme/team-c"], users: [], satisfied: false },
+        ],
+      }),
+    bulkPreview: (): Promise<BulkPreview> =>
+      Promise.resolve({ cards: lines.map((line) => card(channel(line.channel_id, names[line.channel_id]))), skipped: [], pr_warnings: [], groups: lines } as unknown as BulkPreview),
+    sendReview: (_id: number, target: ReviewTarget, _teams: string[], _note?: string, _action?: string, _mark?: boolean, allowPending?: boolean): Promise<SlackIndicator> => {
+      allowed.push(allowPending);
+      if (!allowPending) return Promise.reject(checksRunning);
+      posted.push(target.channel_id);
+      return Promise.resolve({ requested_at: "2026-10-26T12:00:00Z", last_bumped_at: null, bump_count: 0, workspace: "acme", channel_id: target.channel_id, channel_name: target.channel_name, permalink: null, root_ts: "1.0", source: "app" } as SlackIndicator);
+    },
+  });
+  render(<ReviewDialog api={api} row={row} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Send 2 messages" }));
+  const note = await screen.findByRole("status", { name: "Checks running" });
+  expect(note).toHaveTextContent("Click “Send 2 messages anyway” to request the review now.");
+  expect(posted).toEqual([]);
+  expect(screen.getByRole("region", { name: "#team-a" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "#team-c" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Send 2 messages anyway" }));
+  await waitFor(() => expect(posted).toEqual(["C0ACME0001", "C0ACME0003"]));
+  expect(allowed).toEqual([false, true, true]);
+});

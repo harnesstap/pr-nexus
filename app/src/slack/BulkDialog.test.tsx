@@ -547,3 +547,56 @@ test("skips the Slack round when every name is already cached", async () => {
   expect(calls.previews).toHaveLength(1);
   expect(calls.previews[0].cached_names).toBe(true);
 });
+
+test("a PR held by running checks says so and Send anyway plans it again with that PR allowed", async () => {
+  const { api, calls } = fake();
+  const held: Api = {
+    ...api,
+    bulkPreview: (request: BulkRequest) =>
+      api.bulkPreview(request).then((planned) =>
+        request.allow_pending?.includes(3)
+          ? { ...planned, pr_warnings: [{ kind: "pending" as const, pr_id: 3, number: 44, message: "#44 still has checks running. It will be sent anyway." }] }
+          : { ...planned, skipped: [{ pr: pr(3, 44, "Wait for CI"), detail: "Blocked: check ci is pending", pending_checks: ["ci"] }] },
+      ),
+  };
+  render(<BulkDialog api={held} prIds={[1, 2, 3]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  await screen.findByText("Bump #42");
+  expect(screen.getByText(/#44 Wait for CI: check ci still running/)).toBeInTheDocument();
+  expect(screen.getByText("Checks running")).toBeInTheDocument();
+  expect(calls.previews[0]?.allow_pending).toBeUndefined();
+  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
+  expect(await screen.findByText("#44 still has checks running. It will be sent anyway.")).toBeInTheDocument();
+  expect(calls.previews.at(-1)?.allow_pending).toEqual([3]);
+  expect(screen.queryByRole("button", { name: "Send anyway" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Send 2 messages" }));
+  await screen.findByText("Bumped in the thread");
+  expect(calls.sends[0]?.[0].allow_pending).toEqual([3]);
+});
+
+test("Undo takes the PR back out of the send", async () => {
+  const { api, calls } = fake();
+  const held: Api = {
+    ...api,
+    bulkPreview: (request: BulkRequest) =>
+      api.bulkPreview(request).then((planned) =>
+        request.allow_pending?.includes(3)
+          ? { ...planned, pr_warnings: [{ kind: "pending" as const, pr_id: 3, number: 44, message: "#44 still has checks running. It will be sent anyway." }] }
+          : { ...planned, skipped: [{ pr: pr(3, 44, "Wait for CI"), detail: "Blocked: check ci is pending", pending_checks: ["ci"] }] },
+      ),
+  };
+  render(<BulkDialog api={held} prIds={[1, 2, 3]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  await screen.findByText("Bump #42");
+  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
+  await screen.findByText("#44 still has checks running. It will be sent anyway.");
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await screen.findByRole("button", { name: "Send anyway" });
+  expect(calls.previews.at(-1)?.allow_pending).toEqual([]);
+});
+
+test("a skip for another reason has no Send anyway", async () => {
+  const { api } = fake();
+  render(<BulkDialog api={api} prIds={[1, 2, 3]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  await screen.findByText("Bump #42");
+  expect(screen.getByText(/#44 Draft work: Not open/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send anyway" })).not.toBeInTheDocument();
+});

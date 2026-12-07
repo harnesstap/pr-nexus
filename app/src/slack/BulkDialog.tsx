@@ -75,6 +75,8 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
   const [channelMoves, setChannelMoves] = useState<ChannelMove[]>([]);
   const [skippedChannels, setSkippedChannels] = useState<ChannelKey[]>([]);
   const [saveFor, setSaveFor] = useState<Record<string, boolean>>({});
+  /** PRs the user chose to send although their checks are still running. */
+  const [allowPending, setAllowPending] = useState<number[]>([]);
 
   const request = useCallback(
     (
@@ -88,6 +90,7 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
         skippedGroups: GroupRef[];
         channelMoves: ChannelMove[];
         skippedChannels: ChannelKey[];
+        allowPending: number[];
       }> = {},
     ): BulkRequest => ({
       pr_ids: next.ids ?? ids,
@@ -98,8 +101,9 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
       skipped_groups: next.skippedGroups ?? skippedGroups,
       channel_moves: next.channelMoves ?? channelMoves,
       skipped_channels: next.skippedChannels ?? skippedChannels,
+      allow_pending: next.allowPending ?? allowPending,
     }),
-    [ids, oneChannel, target, single, groupChoices, groupChannels, skippedGroups, channelMoves, skippedChannels],
+    [ids, oneChannel, target, single, groupChoices, groupChannels, skippedGroups, channelMoves, skippedChannels, allowPending],
   );
 
   /**
@@ -241,6 +245,13 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
     replan(request({ channelMoves: nextMoves, skippedChannels: nextSkipped }));
   }
 
+  /** "Send anyway" on a PR held only by running checks, or "Undo" on one already let through. */
+  function setPending(id: number, on: boolean) {
+    const next = on ? [...allowPending.filter((item) => item !== id), id] : allowPending.filter((item) => item !== id);
+    setAllowPending(next);
+    replan(request({ allowPending: next }));
+  }
+
   function routeMode(next: boolean) {
     setOneChannel(next);
     if (!next) {
@@ -376,7 +387,17 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
                 />
               </div>
             )}
-            {preview && <CheckNotes warnings={preview.pr_warnings} />}
+            {preview && <CheckNotes warnings={preview.pr_warnings.filter((warning) => warning.kind !== "pending")} />}
+            {preview?.pr_warnings
+              .filter((warning) => warning.kind === "pending")
+              .map((warning) => (
+                <p key={`pending-${warning.pr_id}`} className="mt-1 flex items-center gap-2 text-xs text-amber-300">
+                  <span>{warning.message}</span>
+                  <button type="button" className="rounded px-1.5 py-0.5 text-slate-300 underline hover:bg-slate-800" disabled={sending} onClick={() => setPending(warning.pr_id, false)}>
+                    Undo
+                  </button>
+                </p>
+              ))}
             {drafts.length > 0 && (
               <DraftWarning busy={marking} onMarkReady={() => void markAllReady()} action={drafts.length === 1 ? "Mark ready for review" : "Mark all ready"}>
                 {draftNote(drafts, toMark)}
@@ -503,8 +524,27 @@ export function BulkDialog({ api, prIds, onClose, onSent, onOpen, onReady, onNot
                     <h3 className="mb-1 font-medium text-slate-300">Skipped</h3>
                     <ul>
                       {preview.skipped.map((skip) => (
-                        <li key={skip.pr.pr_id}>
-                          #{skip.pr.number} {skip.pr.title}: {skip.detail}
+                        <li key={skip.pr.pr_id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          {skip.pending_checks && skip.pending_checks.length > 0 ? (
+                            <>
+                              <span>
+                                #{skip.pr.number} {skip.pr.title}: {skip.pending_checks.length === 1 ? "check" : "checks"} {skip.pending_checks.join(", ")} still running
+                              </span>
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-200">Checks running</span>
+                              <button
+                                type="button"
+                                className="rounded bg-violet-500/20 px-2 py-0.5 font-medium text-violet-100 ring-1 ring-violet-400/40 hover:bg-violet-500/30 disabled:opacity-50"
+                                disabled={sending || loading}
+                                onClick={() => setPending(skip.pr.pr_id, true)}
+                              >
+                                Send anyway
+                              </button>
+                            </>
+                          ) : (
+                            <span>
+                              #{skip.pr.number} {skip.pr.title}: {skip.detail}
+                            </span>
+                          )}
                         </li>
                       ))}
                     </ul>
