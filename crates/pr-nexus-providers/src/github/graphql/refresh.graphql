@@ -54,10 +54,11 @@ fragment PrFields on PullRequest {
         statusCheckRollup {
           state
           contexts(first: 100) {
+            totalCount
             nodes {
               __typename
-              ... on CheckRun { name status conclusion detailsUrl }
-              ... on StatusContext { context state targetUrl }
+              ... on CheckRun { name status conclusion detailsUrl startedAt completedAt checkSuite { app { slug } workflowRun { workflow { name } } } }
+              ... on StatusContext { context state targetUrl createdAt }
             }
           }
         }

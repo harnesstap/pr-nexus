@@ -84,12 +84,13 @@ query PullRequestOverview($owner: String!, $name: String!, $number: Int!) {
         nodes {
           commit {
             statusCheckRollup {
+              state
               contexts(first: 100) {
                 totalCount
                 nodes {
                   __typename
-                  ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $number) }
-                  ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }
+                  ... on CheckRun { name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber: $number) checkSuite { app { slug } workflowRun { workflow { name } } } }
+                  ... on StatusContext { context state targetUrl createdAt isRequired(pullRequestNumber: $number) }
                 }
               }
             }

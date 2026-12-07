@@ -18,6 +18,7 @@ mod notifications;
 mod overview;
 mod ownership;
 mod parse;
+mod rollup;
 pub mod search;
 mod stats;
 

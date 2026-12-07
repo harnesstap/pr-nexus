@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::GithubClient;
 use super::ownership::{fatal, segment};
 use super::parse::{data, team_ref};
+use super::rollup::latest_context_nodes;
 
 const OVERVIEW: &str = include_str!("graphql/pr_overview.graphql");
 const ENABLE: &str = include_str!("graphql/enable_auto_merge.graphql");
@@ -161,11 +162,24 @@ pub(crate) fn parse(body: &Value, fetched_at: String) -> Result<PrOverview, Prov
         .ok_or_else(|| ProviderError::NotFound("pull request".into()))?;
 
     let checks_rollup = node.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts");
-    let checks: Vec<CheckItem> = nodes(checks_rollup).iter().filter_map(check).collect();
-    let checks_total = checks_rollup
+    let check_nodes = nodes(checks_rollup);
+    let checks: Vec<CheckItem> = latest_context_nodes(check_nodes)
+        .iter()
+        .copied()
+        .filter_map(check)
+        .collect();
+    let fetched = check_nodes.len() as u64;
+    let reported_total = checks_rollup
         .and_then(|value| value.get("totalCount"))
         .and_then(Value::as_u64)
-        .map_or(checks.len() as u32, |count| count as u32);
+        .unwrap_or(fetched);
+    // When every context is on this page, count unique names so a superseded
+    // cancelled run is not left in the "3/4 checks" total.
+    let checks_total = if reported_total > fetched {
+        reported_total as u32
+    } else {
+        checks.len() as u32
+    };
 
     let review_comments = nodes(node.get("reviewThreads"))
         .iter()
