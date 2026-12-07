@@ -1,3 +1,0 @@
-kind: Fixed
-body: A full sync now reads the checks of every open pull request again, and the first sync after this update does too. Before, a pull request cached as failing with an older build stayed red for up to 30 minutes, because a re-run of a check does not change the pull request's update time.
-time: 2026-12-07T14:40:00Z
