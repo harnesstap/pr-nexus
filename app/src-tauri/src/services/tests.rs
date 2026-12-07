@@ -2385,3 +2385,122 @@ fn single_send_without_the_option_does_not_touch_github() {
     assert!(github.marked.lock().unwrap().is_empty());
     assert!(is_draft(state, id));
 }
+
+/// Running checks stop the first send with `checks_pending` and post nothing.
+/// The second send, with `allow_pending`, goes out. Nothing else is let through.
+#[test]
+fn a_pending_check_stops_the_first_single_send_and_the_second_goes_out() {
+    let fx = fixture("pending-single");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let id = pr_id(state, 2);
+
+    let err = review::send_with(
+        state,
+        &slack,
+        &github,
+        id,
+        channel(),
+        &[],
+        review::SendOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "checks_pending");
+    assert!(
+        err.message.starts_with("Check ")
+            && err.message.ends_with(" still running. Nothing was sent."),
+        "{}",
+        err.message
+    );
+    assert!(slack.posts.lock().unwrap().is_empty());
+
+    let confirmed = review::SendOptions {
+        allow_pending: true,
+        ..review::SendOptions::default()
+    };
+    review::send_with(state, &slack, &github, id, channel(), &[], confirmed).unwrap();
+    assert_eq!(slack.posts.lock().unwrap().len(), 1);
+}
+
+/// "Mark ready & send" on a draft with running checks: the first click marks
+/// nothing and posts nothing; the second marks it ready and posts.
+#[test]
+fn a_pending_check_stops_mark_ready_and_send_before_anything_is_written() {
+    let fx = fixture("pending-mark-ready");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let id = draft_all(state, &[2])[0];
+    let first = review::SendOptions {
+        mark_ready: true,
+        ..review::SendOptions::default()
+    };
+
+    let err = review::send_with(state, &slack, &github, id, channel(), &[], first).unwrap_err();
+    assert_eq!(err.kind, "checks_pending", "{}", err.message);
+    assert!(github.marked.lock().unwrap().is_empty());
+    assert!(is_draft(state, id));
+    assert!(slack.posts.lock().unwrap().is_empty());
+
+    let second = review::SendOptions {
+        allow_pending: true,
+        ..first
+    };
+    review::send_with(state, &slack, &github, id, channel(), &[], second).unwrap();
+    assert_eq!(*github.marked.lock().unwrap(), [2]);
+    assert!(!is_draft(state, id));
+    assert_eq!(slack.posts.lock().unwrap().len(), 1);
+}
+
+/// Bulk: a PR held only by running checks is skipped with its check names so
+/// the dialog can offer "Send anyway". Naming it in `allow_pending` plans and
+/// sends it, with a note on the card. Agents never set it.
+#[test]
+fn bulk_offers_send_anyway_for_pending_checks_and_sends_when_chosen() {
+    let fx = fixture("pending-bulk");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let id = pr_id(state, 2);
+    let request = one_channel_request(&[id], false);
+
+    let preview = bulk::preview_with(state, &slack, &github, &request).unwrap();
+    assert!(preview.cards.is_empty(), "{:?}", preview.cards);
+    assert_eq!(preview.skipped.len(), 1);
+    assert!(!preview.skipped[0].pending_checks.is_empty());
+    assert!(preview.skipped[0].detail.starts_with("Blocked: check "));
+    assert!(preview.pr_warnings.iter().all(|w| w.kind != "pending"));
+    let fingerprints: Vec<String> = Vec::new();
+    let result = bulk::send_with_vcs(state, &slack, &github, &request, &fingerprints).unwrap();
+    assert!(slack.posts.lock().unwrap().is_empty());
+    assert!(result.results.iter().all(|r| r.outcome != "sent"));
+
+    let mut anyway = request.clone();
+    anyway.allow_pending = vec![id];
+    let preview = bulk::preview_with(state, &slack, &github, &anyway).unwrap();
+    assert!(preview.skipped.is_empty(), "{:?}", preview.skipped);
+    assert!(
+        preview
+            .pr_warnings
+            .iter()
+            .any(|w| w.pr_id == id && w.kind == "pending"),
+        "{:?}",
+        preview.pr_warnings
+    );
+    let fingerprints: Vec<String> = preview
+        .cards
+        .iter()
+        .map(|card| card.fingerprint.clone())
+        .collect();
+    let result = bulk::send_with_vcs(state, &slack, &github, &anyway, &fingerprints).unwrap();
+    assert!(
+        result.results.iter().all(|r| r.outcome == "sent"),
+        "{:?}",
+        result.results.iter().map(|r| &r.detail).collect::<Vec<_>>()
+    );
+    assert_eq!(slack.posts.lock().unwrap().len(), 1);
+}

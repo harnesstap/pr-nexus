@@ -1,0 +1,3 @@
+kind: Changed
+body: "When a pull request's checks are still running, requesting or bumping a review on Slack now stops at the first click and says which checks are running, instead of only showing a blocked error. The button then reads Send anyway, and the second click sends to the same channel. In a bulk request, such a pull request is listed under Skipped with a Send anyway button and an Undo once it is included. Agents (MCP) still skip pull requests with running checks."
+time: 2026-12-07T00:45:00Z

@@ -7,6 +7,7 @@ import { plainText } from "../textInput";
 import { Tooltip } from "../Tooltip";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { DraftWarning } from "./DraftWarning";
+import { PendingChecksNote, pendingChecksMessage } from "./pendingChecks";
 import { noteMarkedReady, resyncAfterFailedSend } from "./readyOnSend";
 import { Mrkdwn } from "./mrkdwn";
 import { TargetCombobox } from "./TargetCombobox";
@@ -71,6 +72,8 @@ export function noteLabel(warning: PrWarning): string | null {
       return "Failing checks";
     case "behind":
       return "Behind base";
+    case "pending":
+      return "Checks running";
     default: {
       const unexpected: never = warning.kind;
       return unexpected;
@@ -393,6 +396,8 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState("");
   const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
+  /** Running checks stopped the first click. The next click on the same cards sends anyway. */
+  const [pendingChecks, setPendingChecks] = useState<string | null>(null);
   const generation = useRef(0);
   const record = useDraftRecord(row.id);
 
@@ -446,13 +451,14 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
     [api, row.id],
   );
 
-  function groupedLabel(phase: DraftPhase, label: string): string {
+  function groupedLabel(phase: DraftPhase, label: string, anyway: boolean): string {
+    const base = anyway ? (label === "Send request" ? "Send anyway" : `${label} anyway`) : label;
     switch (phase) {
       case "draft":
-        return `Mark ready & ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+        return `Mark ready & ${base.charAt(0).toLowerCase()}${base.slice(1)}`;
       case "marking":
       case "ready":
-        return label;
+        return base;
       default: {
         const unexpected: never = phase;
         return unexpected;
@@ -502,6 +508,7 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
     setLoading(true);
     setPreview(null);
     setError(null);
+    setPendingChecks(null);
     void plan(groupChoices, groupChannels, skippedGroups);
   }
 
@@ -570,7 +577,7 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
       for (const card of preview.cards) {
         const mine = (preview.groups ?? []).filter((group) => groupOnCard(group, card.target));
         const teams = mine.filter((group) => group.selected).map((group) => group.selected as string);
-        last = await api.sendReview(row.id, card.target, teams, note, card.messages[0]?.action, marks);
+        last = await api.sendReview(row.id, card.target, teams, note, card.messages[0]?.action, marks, pendingChecks !== null);
         posted.push(...mine);
       }
       if (marks && last) {
@@ -580,6 +587,7 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
         onSent(last);
       }
     } catch (err) {
+      const stopped = pendingChecksMessage(err);
       if (err && typeof err === "object" && (err as { kind?: unknown }).kind === "sent_unconfirmed") {
         setUnconfirmed(errorMessage(err));
       } else {
@@ -587,10 +595,15 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
         if (posted.length > 0) {
           removeGroups(posted);
         }
-        setError(errorMessage(err));
+        if (stopped !== null) {
+          // Nothing was marked or sent for this card. The cards on screen stay as they are.
+          setPendingChecks(stopped);
+        } else {
+          setError(errorMessage(err));
+        }
       }
       setSending(false);
-      if (marks) {
+      if (marks && stopped === null) {
         void resyncAfterFailedSend(api, row.id, onReady);
       }
     }
@@ -665,6 +678,7 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
         </div>
       )}
       {error && <p className="mt-3 text-rose-300">{error}</p>}
+      {pendingChecks && <PendingChecksNote message={pendingChecks} button={groupedLabel(phase, label, true)} bump={false} />}
       {unconfirmed && (
         <p className="mt-3 text-amber-300" role="status">
           {unconfirmed}
@@ -680,7 +694,7 @@ export function GroupedRequest({ api, row, onClose, onSent, onOpen, onReady, onN
           disabled={!preview || loading || naming || messageCount === 0 || unsigned || expiredSend || sending || phase === "marking" || unconfirmed !== null}
           onClick={() => void send()}
         >
-          {sending ? "Sending…" : groupedLabel(phase, label)}
+          {sending ? "Sending…" : groupedLabel(phase, label, pendingChecks !== null)}
         </button>
       </footer>
     </>

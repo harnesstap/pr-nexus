@@ -122,6 +122,7 @@ pub fn send(
         note,
         previewed,
         mark_ready: false,
+        allow_pending: false,
     };
     send_with(state, chats, &bulk::LiveVcs, pr_id, target, teams, options)
 }
@@ -135,6 +136,9 @@ pub struct SendOptions<'a> {
     /// A draft PR is marked ready for review right before its message goes
     /// out (§7.7). If GitHub refuses, nothing is sent.
     pub mark_ready: bool,
+    /// The user was told which checks are still running and chose to send
+    /// anyway. Lets a pending check through; no other blocker.
+    pub allow_pending: bool,
 }
 
 /// [`send`] with [`SendOptions`], marking through `vcs`.
@@ -151,9 +155,10 @@ pub fn send_with(
         note,
         previewed,
         mark_ready,
+        allow_pending,
     } = options;
     let pr = load_pr(&state.store, pr_id)?;
-    recheck(state, &pr)?;
+    recheck(state, &pr, allow_pending)?;
     let mut target = validate_target(target)?;
     fill_open_request(state, &pr, &mut target)?;
     let target = crate::slack::resolve_target(state, chats, target);
@@ -249,20 +254,45 @@ fn post(
 
 /// §7.8: the PR as stored now (sync may have moved it since the preview)
 /// must pass the same checks as a bulk send: open, yours, and not blocked.
-fn recheck(state: &AppState, pr: &PullRequest) -> Result<(), AppError> {
+///
+/// A PR held only by running checks fails with kind `checks_pending`, which
+/// the dialog turns into "Send anyway". `allow_pending` is that second click:
+/// it lets pending checks through and nothing else.
+fn recheck(state: &AppState, pr: &PullRequest, allow_pending: bool) -> Result<(), AppError> {
     let reason = match bulk::eligible(pr) {
         Err(reason) => Some(reason),
         Ok(()) => {
             let flag = settings::blocked_review_required_is_ready(&state.store)?;
-            bulk::blocked_reasons(ownership::cached_readiness(&state.store, pr, flag)?).map(
-                |reasons| {
-                    if reasons.is_empty() {
-                        "Blocked".to_owned()
-                    } else {
-                        format!("Blocked: {reasons}")
-                    }
-                },
-            )
+            let blocked =
+                bulk::blocked_reasons(ownership::cached_readiness(&state.store, pr, flag)?);
+            let pending = blocked
+                .as_deref()
+                .map(bulk::pending_only)
+                .unwrap_or_default();
+            if !pending.is_empty() {
+                if allow_pending {
+                    return Ok(());
+                }
+                let (one, verb) = if pending.len() == 1 {
+                    ("Check", "is")
+                } else {
+                    ("Checks", "are")
+                };
+                return Err(AppError::new(
+                    "checks_pending",
+                    format!(
+                        "{one} {} {verb} still running. Nothing was sent.",
+                        pending.join(", ")
+                    ),
+                ));
+            }
+            blocked.map(|reasons| {
+                if reasons.is_empty() {
+                    "Blocked".to_owned()
+                } else {
+                    format!("Blocked: {reasons}")
+                }
+            })
         }
     };
     match reason {
