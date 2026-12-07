@@ -1168,6 +1168,7 @@ pub async fn review_preview(
 
 /// Plans again (the state may have moved since the preview) and posts.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn send_review(
     app: Shared<'_>,
     pr_id: i64,
