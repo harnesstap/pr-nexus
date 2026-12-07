@@ -646,3 +646,29 @@ export function teamCollisionScene(legacy = false): SearchRow[] {
   ];
 }
 
+/** Two My PRs for the follow-up badge label: no Slack request yet, and one due a bump. */
+export function followUpLabelScene(): SearchRow[] {
+  const askedReviewers = asked("sam");
+  return [
+    row({
+      id: 41,
+      number: 510,
+      title: "Document the widget API",
+      repo: "acme/widgets",
+      pending_reviewers: askedReviewers,
+      created_at: ago(10 * 24 + 2),
+      updated_at: ago(10 * 24 + 2),
+    }),
+    row({
+      id: 42,
+      number: 511,
+      title: "Export the usage report",
+      repo: "acme/widgets",
+      pending_reviewers: asked("sam", "kim"),
+      slack: slack(5 * 24 + 11, null),
+      review_wait: { at: ago(5 * 24 + 11), exact: true, basis: "request" },
+      created_at: ago(8 * 24),
+      updated_at: ago(5 * 24 + 11),
+    }),
+  ];
+}

@@ -45,6 +45,15 @@ export const BADGE_SPECS: Record<NextAction, BadgeSpec> = {
   done: { label: "Done", className: QUIET, icon: (size) => <CheckIcon size={size} />, click: null },
 };
 
+/** Follow up only after a Slack request was posted; otherwise Request review. */
+export function badgeSpecFor(action: NextAction, row: Pick<ListRow, "slack">): BadgeSpec {
+  const spec = BADGE_SPECS[action];
+  if (action !== "nudge" || row.slack) {
+    return spec;
+  }
+  return { ...spec, label: "Request review", hint: "Click to request one on Slack" };
+}
+
 /** The URL a badge click opens, for the clicks that go to GitHub. */
 export function badgeUrl(row: Pick<ListRow, "url">, click: BadgeClick): string | null {
   switch (click) {
@@ -84,7 +93,7 @@ export function NextActionBadge({ row, viewKey, now, compact = false, sla = DEFA
   const clock = useNow();
   const at = now ?? clock;
   const { action, reason } = nextAction(row, viewKey, at, sla);
-  const spec = BADGE_SPECS[action];
+  const spec = badgeSpecFor(action, row);
   const failing = action === "ci_failing" ? ciFailureChip(row) : null;
   const label = action === "done" ? reason : (failing?.label ?? spec.label);
   const look = `inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap ${compact ? "h-5 w-5 justify-center" : "px-2 py-0.5"} ${spec.className}`;

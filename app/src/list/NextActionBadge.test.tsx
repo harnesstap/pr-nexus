@@ -79,11 +79,44 @@ test("several failing checks open the first log", () => {
   expect(onOpen).toHaveBeenCalledWith("https://github.com/acme/widgets/actions/runs/1");
 });
 
-test("Follow up opens the Slack reminder flow", () => {
+function slack(requestedHoursAgo: number): ListRow["slack"] {
+  const at = new Date(now.getTime() - requestedHoursAgo * 3_600_000).toISOString();
+  return {
+    requested_at: at,
+    last_bumped_at: null,
+    bump_count: 0,
+    workspace: "acme",
+    channel_id: "C0ACME0001",
+    channel_name: "team-reviews",
+    permalink: null,
+    root_ts: "1700000000.000100",
+    source: "app",
+  };
+}
+
+test("a long wait with no Slack request is labelled Request review and opens the send flow", () => {
   const { onRequestReview, onOpen } = setup({});
-  fireEvent.click(screen.getByRole("button", { name: /Follow up/ }));
+  const badge = screen.getByRole("button", { name: /Request review/ });
+  expect(badge).toHaveAccessibleName("Request review: Waiting on review for 6d and no Slack request sent yet");
+  fireEvent.click(badge);
+  expect(onRequestReview).toHaveBeenCalledWith(expect.objectContaining({ id: 7, slack: null }));
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
+test("Follow up stays on a posted Slack request and opens the reminder flow", () => {
+  const { onRequestReview, onOpen } = setup({ slack: slack(25) });
+  const badge = screen.getByRole("button", { name: /Follow up/ });
+  expect(badge).toHaveAccessibleName("Follow up: Slack request was 25h ago: send a reminder");
+  fireEvent.click(badge);
   expect(onRequestReview).toHaveBeenCalledWith(expect.objectContaining({ id: 7 }));
   expect(onOpen).not.toHaveBeenCalled();
+});
+
+test("the compact badge keeps Request review as its accessible name when nothing was posted", () => {
+  const handlers = { onOpen: vi.fn(), onRequestReview: vi.fn(), onDetails: vi.fn() };
+  render(<NextActionBadge row={row()} viewKey="mine" now={now} compact {...handlers} />);
+  const badge = screen.getByRole("button", { name: /^Request review:/ });
+  expect(badge.textContent).not.toContain("Request review");
 });
 
 test("Ready to merge opens the details panel", () => {

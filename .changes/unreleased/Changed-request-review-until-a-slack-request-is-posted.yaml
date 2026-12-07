@@ -1,0 +1,3 @@
+kind: Changed
+body: "The next-action badge now says Request review when a pull request has been waiting on review and no Slack request was sent yet. Follow up is reserved for a later reminder after a Slack request was posted. The click still opens the Slack dialog: a new request in the first case, a bump in the second."
+time: 2026-12-07T14:50:00Z

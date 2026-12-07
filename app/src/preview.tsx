@@ -10,7 +10,7 @@ import { ListScreen } from "./list/ListScreen";
 import { memoryProjectApi } from "./memoryProjects";
 import type { SearchRow } from "./list/paging";
 import { chainOf, stackIndex } from "./list/stack";
-import { ciFailureRows, variedRows } from "./previewRows";
+import { ciFailureRows, followUpLabelRows, variedRows } from "./previewRows";
 import { Wizard } from "./wizard/Wizard";
 import { recordSeenVersion } from "./changelog/changelog";
 import { RELEASES } from "./changelog/data";
@@ -331,10 +331,13 @@ const rows: SearchRow[] = [
 ];
 
 // `?rows=varied` swaps in one PR per next action (§8.2) for the badges and the "Needs attention" sort.
+// `?rows=follow-up-label` shows a long wait with no Slack request, and one whose Slack request is due a follow-up.
 // `?rows=stack` shows one stack (with a branch) grouped in merge order.
 const previewParams = new URLSearchParams(window.location.search);
 if (previewParams.get("rows") === "varied") {
   rows.splice(0, rows.length, ...variedRows(row));
+} else if (previewParams.get("rows") === "follow-up-label") {
+  rows.splice(0, rows.length, ...followUpLabelRows(row));
 } else if (previewParams.get("rows") === "stack") {
   rows.splice(0, rows.length, ...stackRows(row));
 } else if (previewParams.get("rows") === "ci") {
