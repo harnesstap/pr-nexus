@@ -138,6 +138,8 @@ function api(projects: ProjectDto[], rows: SearchRow[] = []): Api {
     prBranchStatus: () => Promise.reject(new Error("unused")),
     updatePrBranch: () => Promise.reject(new Error("unused")),
     prSlackContext: () => Promise.resolve([]),
+    slackRequestMessages: () => Promise.resolve([]),
+    editSlackRequest: () => Promise.reject(new Error("not in tests")),
     prSlackMentions: () => Promise.resolve([]),
     saveSlackMentions: () => Promise.resolve(),
     ...fakeSettingsApi(),

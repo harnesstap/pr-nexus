@@ -64,6 +64,7 @@ mod tests {
         ("presence.rs", include_str!("presence.rs")),
         ("project_info.rs", include_str!("project_info.rs")),
         ("slack.rs", include_str!("slack.rs")),
+        ("slack_edit.rs", include_str!("slack_edit.rs")),
         ("stats.rs", include_str!("stats.rs")),
         ("templates.rs", include_str!("templates.rs")),
     ];

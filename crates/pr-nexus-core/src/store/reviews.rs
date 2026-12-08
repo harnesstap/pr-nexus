@@ -32,6 +32,42 @@ impl Store {
         })
     }
 
+    /// The text of a message after it was edited in Slack (`chat.update`).
+    /// Returns whether a row changed.
+    pub fn set_review_message_text(&self, id: i64, text: String) -> Result<bool, CoreError> {
+        self.write(move |conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE review_messages SET text = ?2 WHERE id = ?1",
+                    params![id, text],
+                )
+                .map_err(db)?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Same as [`Self::set_review_message_text`] for the message an agent
+    /// edited, found by account, channel and `ts`. Returns whether a stored
+    /// message matched.
+    pub fn set_review_message_text_at(
+        &self,
+        account: AccountId,
+        channel_id: String,
+        ts: String,
+        text: String,
+    ) -> Result<bool, CoreError> {
+        self.write(move |conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE review_messages SET text = ?4
+                     WHERE slack_account_id = ?1 AND channel_id = ?2 AND ts = ?3",
+                    params![account.0, channel_id, ts, text],
+                )
+                .map_err(db)?;
+            Ok(changed > 0)
+        })
+    }
+
     pub fn insert_review_message_pr(&self, link: ReviewMessagePr) -> Result<(), CoreError> {
         self.write(move |conn| {
             conn.execute(

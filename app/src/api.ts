@@ -292,6 +292,26 @@ export interface ContextMessage {
   is_bot: boolean;
 }
 
+/** A review request PR Nexus posted in Slack for a pull request (Edit Slack request). */
+export interface RequestMessage {
+  /** Stored message ID, passed back to `editSlackRequest`. */
+  id: number;
+  /** Workspace team name, else its domain. */
+  workspace: string;
+  channel_id: string;
+  channel_name: string;
+  ts: string;
+  /** The text as posted (or last edited), standard Markdown. */
+  text: string;
+  permalink: string | null;
+  /** RFC 3339. */
+  posted_at: string;
+  /** Other pull requests the same message lists (a batch request). */
+  other_prs: number;
+  /** Why it cannot be edited right now (signed out, workspace off). */
+  blocked: string | null;
+}
+
 /** A thread PR Nexus posted for this PR, with what Slack returned. */
 export interface ContextThread {
   workspace: string;
@@ -1017,7 +1037,7 @@ export interface McpSettings {
   enabled: boolean;
   reads: boolean;
   local_writes: boolean;
-  /** Agents propose Slack sends, drafts, schedules, reactions and canvases; you approve each one. */
+  /** Agents propose Slack sends, drafts, schedules, reactions, canvases and message edits; you approve each one. */
   slack_sends: boolean;
   /** Search and read Slack in the workspaces listed in `slack_workspaces`. */
   slack_reads: boolean;
@@ -1388,6 +1408,10 @@ export interface Api {
   /** Brings the base into the branch; the caller confirms a rebase first. */
   updatePrBranch(id: number, method: UpdateMethod): Promise<BranchUpdate>;
   prSlackContext(prId: number, refresh: boolean): Promise<ContextThread[]>;
+  /** Review requests PR Nexus posted for `prId`, newest first. Reads only the local store. */
+  slackRequestMessages(prId: number): Promise<RequestMessage[]>;
+  /** Replaces the posted text in Slack (`chat.update`) and stores it. Slack marks it "(edited)". */
+  editSlackRequest(messageId: number, text: string): Promise<RequestMessage>;
   prSlackMentions(prId: number): Promise<MentionGroup[]>;
   saveSlackMentions(scope: MentionsScope): Promise<void>;
   loadPreferences(): Promise<Preferences>;
@@ -1560,6 +1584,8 @@ export const tauriApi: Api = {
   prBranchStatus: (id, refresh) => invoke("pr_branch_status", { id, refresh }),
   updatePrBranch: (id, method) => invoke("update_pr_branch", { id, method }),
   prSlackContext: (prId, refresh) => invoke("pr_slack_context", { prId, refresh }),
+  slackRequestMessages: (prId) => invoke("slack_request_messages", { prId }),
+  editSlackRequest: (messageId, text) => invoke("edit_slack_request", { messageId, text }),
   prSlackMentions: (prId) => invoke("pr_slack_mentions", { prId }),
   saveSlackMentions: (scope) => invoke("save_slack_mentions", { scope }),
   loadPreferences: () => invoke("load_preferences"),

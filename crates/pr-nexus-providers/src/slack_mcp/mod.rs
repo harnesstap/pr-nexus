@@ -7,12 +7,17 @@
 //! - [`loopback`] and [`http`]: the redirect listener and Slack's OAuth error
 //!   shape.
 //!
-//! The only direct Web API calls are `auth.test` and `team.info`. `auth.test`
-//! runs right after sign-in and again when a saved grant is rechecked.
-//! `team.info` only pairs that team's name with its domain, so one workspace's
-//! host is not stored on another. A `missing_scope` answer is ignored.
-//! Nothing is posted, and nothing else bypasses MCP.
+//! - [`chat_update`]: editing a posted message (`chat.update`).
+//!
+//! The direct Web API calls are `auth.test`, `team.info` and `chat.update`.
+//! `auth.test` runs right after sign-in and again when a saved grant is
+//! rechecked. `team.info` only pairs that team's name with its domain, so one
+//! workspace's host is not stored on another; a `missing_scope` answer is
+//! ignored. `chat.update` edits a message the user already posted, because
+//! Slack's MCP server has no tool for it. Nothing is posted this way, and
+//! nothing else bypasses MCP.
 
+pub mod chat_update;
 pub mod http;
 pub mod loopback;
 pub mod mcp;
@@ -29,7 +34,7 @@ pub use oauth::{
 
 /// `slack.mcp.url` default.
 pub const SLACK_MCP_URL: &str = "https://mcp.slack.com/mcp";
-/// Base of the Web API calls (`auth.test`, `team.info`).
+/// Base of the Web API calls (`auth.test`, `team.info`, `chat.update`).
 pub const SLACK_WEB_API: &str = "https://slack.com/api";
 
 /// User scopes requested at sign-in (§7.11).

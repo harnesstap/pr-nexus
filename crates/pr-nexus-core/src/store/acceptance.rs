@@ -355,6 +355,37 @@ fn cascades_follow_foreign_keys() {
         })
         .unwrap();
 
+    // An edit in Slack replaces the stored text, found by id or by ts.
+    assert!(
+        store
+            .set_review_message_text(message.id, "Hello team, edited\n".to_owned())
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_review_message_text_at(
+                slack.id,
+                "C0123".to_owned(),
+                "1700000000.000100".to_owned(),
+                "Hello again\n".to_owned(),
+            )
+            .unwrap()
+    );
+    assert!(
+        !store
+            .set_review_message_text_at(
+                slack.id,
+                "C0999".to_owned(),
+                "1700000000.000100".to_owned(),
+                "nowhere".to_owned(),
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        store.get_review_message(message.id).unwrap().unwrap().text,
+        "Hello again\n"
+    );
+
     store.delete_pull_request(pr.id).unwrap();
     assert!(store.get_pull_request(pr.id).unwrap().is_none());
     assert!(store.list_pr_projects(pr.id).unwrap().is_empty());
@@ -623,6 +654,15 @@ fn every_remaining_table_round_trips() {
             .unwrap()
             .unwrap(),
         thread
+    );
+    store
+        .forget_chat_thread(slack.id, "C012345".to_owned(), "1.000100".to_owned())
+        .unwrap();
+    assert!(
+        store
+            .get_chat_thread(slack.id, "C012345".to_owned(), "1.000100".to_owned())
+            .unwrap()
+            .is_none()
     );
 
     store

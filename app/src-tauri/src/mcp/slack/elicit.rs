@@ -63,6 +63,7 @@ pub fn message(
         "slack_add_reaction" => "Add this Slack reaction",
         "request_reviews" => "Send this Slack review request",
         "slack_create_canvas" => "Create this Slack canvas",
+        "slack_update_message" => "Edit this Slack message",
         other => other,
     };
     let text = |key: &str| arguments.get(key).and_then(Value::as_str);
@@ -88,6 +89,9 @@ pub fn message(
     }
     if let Some(body) = text("message") {
         out.push_str(&format!("\n\nMessage:\n{body}"));
+    }
+    if let (None, Some(ts), Some(body)) = (text("emoji"), text("message_ts"), text("text")) {
+        out.push_str(&format!("\nMessage: {ts}\n\nNew text:\n{body}"));
     }
     if let Some(title) = text("title") {
         out.push_str(&format!("\nTitle: {title}"));

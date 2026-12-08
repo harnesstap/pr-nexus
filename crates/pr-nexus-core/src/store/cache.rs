@@ -280,6 +280,25 @@ impl Store {
         })
     }
 
+    /// Drop a cached thread, so the next read asks Slack again (after an
+    /// edit made in PR Nexus).
+    pub fn forget_chat_thread(
+        &self,
+        account: AccountId,
+        channel_id: String,
+        thread_root_ts: String,
+    ) -> Result<(), CoreError> {
+        self.write(move |conn| {
+            conn.execute(
+                "DELETE FROM chat_thread_cache
+                 WHERE slack_account_id = ?1 AND channel_id = ?2 AND thread_root_ts = ?3",
+                params![account.0, channel_id, thread_root_ts],
+            )
+            .map_err(db)?;
+            Ok(())
+        })
+    }
+
     pub fn get_chat_thread(
         &self,
         account: AccountId,

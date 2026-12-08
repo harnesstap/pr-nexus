@@ -4,8 +4,8 @@
 //! (with the thread added when Slack left it out). Otherwise the link is
 //! built from the workspace domain, the channel and the message `ts`, as
 //! Slack's "Copy link" does. A reaction links to the message it was added
-//! to. A scheduled message has no link until it is posted; a draft links
-//! only when Slack returns one. A canvas links to the `…/docs/…` URL
+//! to, and an edit to the message it changed. A scheduled message has no
+//! link until it is posted; a draft links only when Slack returns one. A canvas links to the `…/docs/…` URL
 //! Slack's reply carries.
 
 use std::sync::LazyLock;
@@ -39,7 +39,7 @@ pub fn for_write(
     let channel = text("channel_id")?;
     let thread = text("thread_ts").filter(|ts| permalink::is_ts(ts));
     match tool {
-        "slack_add_reaction" => {
+        "slack_add_reaction" | "slack_update_message" => {
             let ts = text("message_ts").filter(|ts| permalink::is_ts(ts))?;
             Some(build(domain, channel, ts, None))
         }

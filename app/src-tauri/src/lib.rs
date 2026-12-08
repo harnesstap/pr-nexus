@@ -21,6 +21,7 @@ mod project_info;
 mod schedule;
 pub mod services;
 mod slack;
+mod slack_edit;
 mod slack_link;
 mod state;
 mod stats;
@@ -165,6 +166,8 @@ pub fn run() {
             context::pr_slack_context,
             context::pr_slack_mentions,
             context::save_slack_mentions,
+            slack_edit::slack_request_messages,
+            slack_edit::edit_slack_request,
             templates::load_message_templates,
             templates::save_message_template,
             templates::preview_message_template,

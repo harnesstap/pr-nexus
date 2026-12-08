@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ErrorBoundary } from "./ErrorBoundary";
-import type { Api, Bootstrap, BulkPreview, BulkRequest, ContextThread, MergeQueueInfo, ProfileDto, ProjectDto, PrOverview, ReviewTarget } from "./api";
+import type { Api, Bootstrap, BulkPreview, BulkRequest, ContextThread, MergeQueueInfo, ProfileDto, ProjectDto, PrOverview, RequestMessage, ReviewTarget } from "./api";
 import { ProfileReuse } from "./wizard/ProfileReuse";
 import { mockBranch, mockDetail, mockOverview } from "./detail/mock";
 import { DetailPanel } from "./detail/DetailPanel";
@@ -598,6 +598,21 @@ const previewThreads: ContextThread[] = [
   },
 ];
 
+const previewRequests: RequestMessage[] = [
+  {
+    id: 1,
+    workspace: "Acme",
+    channel_id: "C0123456789",
+    channel_name: "web-reviews",
+    ts: "1700000000.000100",
+    text: "Hello team\nCould someone please review this?\n[github.com/acme/web/pull/1](https://github.com/acme/web/pull/1)",
+    permalink: "https://acme.slack.com/archives/C0123456789/p1700000000000100",
+    posted_at: "2023-11-14T22:13:20Z",
+    other_prs: 0,
+    blocked: null,
+  },
+];
+
 const api: Api = {
   bootstrap: () => Promise.resolve(boot),
   keyringStatus: () => Promise.resolve({ state: "ready", message: null, can_retry: false, unsaved: false }),
@@ -776,6 +791,11 @@ const api: Api = {
     ),
   updatePrBranch: () => Promise.resolve({ overview: mockOverview(), branch: mockBranch() }),
   prSlackContext: () => Promise.resolve(previewParams.get("rows") === "stack" ? [] : previewThreads),
+  slackRequestMessages: () => Promise.resolve(previewRequests),
+  editSlackRequest: (messageId: number, text: string) => {
+    const found = previewRequests.find((message) => message.id === messageId);
+    return found ? Promise.resolve({ ...found, text }) : Promise.reject(new Error("preview"));
+  },
   prSlackMentions: () => Promise.resolve([]),
   saveSlackMentions: () => Promise.resolve(),
   ...fakeSettingsApi(),

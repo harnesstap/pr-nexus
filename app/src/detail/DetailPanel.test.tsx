@@ -773,6 +773,51 @@ test("Close PR is unavailable when GitHub says this user cannot close", async ()
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test("Edit Slack request shows in More actions only once a request was posted", async () => {
+  const slackRequestMessages = vi.fn(() =>
+    Promise.resolve([
+      {
+        id: 4,
+        workspace: "Acme",
+        channel_id: "C0ACMEWEB1",
+        channel_name: "web-reviews",
+        ts: "1700000000.000100",
+        text: "Hello team",
+        permalink: null,
+        posted_at: "2026-01-10T10:00:00Z",
+        other_prs: 0,
+        blocked: null,
+      },
+    ]),
+  );
+  const api = fakeApi({ slackRequestMessages });
+  const { unmount } = render(<DetailPanel api={api} row={row} version={0} onClose={vi.fn()} onOpen={vi.fn()} onRequestReview={vi.fn()} onNotice={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+  expect(screen.queryByRole("menuitem", { name: "Edit Slack request…" })).toBeNull();
+  unmount();
+
+  const posted = {
+    ...row,
+    slack: {
+      requested_at: "2026-01-10T10:00:00Z",
+      last_bumped_at: null,
+      bump_count: 0,
+      workspace: "acme",
+      channel_id: "C0ACMEWEB1",
+      channel_name: "web-reviews",
+      permalink: null,
+      root_ts: "1700000000.000100",
+      source: "posted",
+    },
+  };
+  renderPanel(api, { row: posted });
+  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Edit Slack request…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit Slack request" });
+  expect(slackRequestMessages).toHaveBeenCalledWith(7);
+  expect(await within(dialog).findByRole("textbox", { name: "Message text" })).toHaveValue("Hello team");
+});
+
 test("a closed pull request has no Close PR action", () => {
   const api = fakeApi({ prOverview: vi.fn(() => Promise.resolve(mockOverview({ state: "closed" }))) });
   renderPanel(api, { row: { ...row, state: "closed" } });
