@@ -276,7 +276,7 @@ pub(crate) fn granted_scopes(state: &AppState, account: &Account) -> Option<Vec<
 /// in-memory vault loses grants on restart, so the row alone proves nothing.
 /// `wait` waits for a pending keychain prompt; display code passes `false`
 /// so it never blocks on one.
-fn token_usable(state: &AppState, account: &Account, wait: bool) -> bool {
+pub(crate) fn token_usable(state: &AppState, account: &Account, wait: bool) -> bool {
     if state.demo {
         return true;
     }

@@ -1687,3 +1687,196 @@ fn every_send_tool_scope_is_requested_at_sign_in() {
     }
     assert_eq!(super::sends::send_scope("slack_get_proposal"), None);
 }
+
+// Editing a message (SPEC §10.1.3): `chat.update` behind the same proposals.
+
+fn edit() -> Value {
+    json!({
+        "workspace": "acme",
+        "channel_id": ACME_CHANNEL,
+        "message_ts": "1700000000.000100",
+        "text": "Ship it? (moved to Friday)",
+    })
+}
+
+#[test]
+fn an_edit_waits_for_approval_then_goes_to_chat_update_once() {
+    let (env, calls) = sending(&[], false);
+    let out = call(&env, "slack_update_message", edit()).unwrap();
+    assert_eq!(out["status"], "pending", "{out}");
+    assert_eq!(out["held"]["reason"], "not_listed");
+    assert_eq!(out["channel_id"], ACME_CHANNEL);
+    assert!(writes(&calls).is_empty(), "nothing reaches Slack first");
+
+    let id = out["proposal_id"].as_u64().unwrap();
+    let sent = super::sends::decide(&env.state, id, true).unwrap();
+    assert_eq!(sent.status, super::sends::Status::Sent, "{:?}", sent.error);
+    let made = writes(&calls);
+    assert_eq!(made.len(), 1);
+    let (domain, tool, args) = &made[0];
+    assert_eq!(
+        (domain.as_str(), tool.as_str()),
+        ("acme", "slack_update_message")
+    );
+    let keys: Vec<&str> = args.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["channel_id", "message_ts", "text"]);
+    assert_eq!(args["channel_id"], "C0ACME0001", "bare channel ID");
+    assert_eq!(args["text"], "Ship it? (moved to Friday)");
+    assert_eq!(
+        sent.link.as_deref(),
+        Some("https://acme.slack.com/archives/C0ACME0001/p1700000000000100")
+    );
+    assert_eq!(
+        super::sends::decide(&env.state, id, true).unwrap_err().kind,
+        "conflict"
+    );
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn an_edit_follows_the_allowlist_and_automatic_mode() {
+    let (env, calls) = sending(&[ACME_CHANNEL], false);
+    let out = call(&env, "slack_update_message", edit()).unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    assert_eq!(out["auto_sent"], true);
+    assert_eq!(writes(&calls).len(), 1);
+
+    with_mode(&env, SlackSendMode::ApproveAll);
+    let held = call(&env, "slack_update_message", edit()).unwrap();
+    assert_eq!(held["held"]["reason"], "approve_all");
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn an_edit_needs_one_workspace_a_message_ts_and_text() {
+    let (env, calls) = sending(&[], false);
+    with_mode(&env, SlackSendMode::Automatic);
+    for (field, value) in [
+        ("workspace", json!("all")),
+        ("workspace", json!("nowhere")),
+        ("message_ts", json!("yesterday")),
+        ("text", json!("   ")),
+        ("channel_id", json!(LABS_CHANNEL)),
+        ("channel_id", json!("U0ACME0001")),
+        ("message", json!("wrong field")),
+    ] {
+        let mut args = edit();
+        args[field] = value;
+        let err = call(&env, "slack_update_message", args).unwrap_err();
+        assert_eq!(err.kind, "validation", "{field}: {}", err.message);
+    }
+    assert!(writes(&calls).is_empty());
+}
+
+/// Fixtures, but `chat.update` answers with `error`.
+struct EditRefused(fn() -> ProviderError);
+
+struct EditRefusedCaller(fn() -> ProviderError);
+
+impl ToolCaller for EditRefusedCaller {
+    fn call(&self, _tool: &str, _arguments: JsonObject) -> Result<ToolOutput, ProviderError> {
+        Err((self.0)())
+    }
+}
+
+impl Upstream for EditRefused {
+    fn caller(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        Fixtures.caller(state, ws)
+    }
+    fn enterprise(&self, state: &AppState, account: &Account) -> Option<String> {
+        Fixtures.enterprise(state, account)
+    }
+    fn granted_scopes(&self, _state: &AppState, _account: &Account) -> Option<Vec<String>> {
+        None
+    }
+    fn editor(&self, _state: &AppState, _ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        Ok(Arc::new(EditRefusedCaller(self.0)))
+    }
+}
+
+#[test]
+fn edit_errors_say_what_to_do() {
+    use pr_nexus_providers::slack_mcp::chat_update::map_error;
+    let cases: [(fn() -> ProviderError, &str, &str); 5] = [
+        (
+            || map_error("missing_scope", None),
+            "forbidden",
+            "`chat:write`",
+        ),
+        (
+            || map_error("cant_update_message", None),
+            "api",
+            "posted yourself",
+        ),
+        (|| map_error("message_not_found", None), "api", "deleted"),
+        (
+            || map_error("edit_window_closed", None),
+            "api",
+            "edit time limit",
+        ),
+        (
+            || map_error("ratelimited", Some(9)),
+            "rate_limited",
+            "Slack rate limit",
+        ),
+    ];
+    for (error, kind, words) in cases {
+        let env = env(&[ACME, GRID_TEAM], Arc::new(EditRefused(error)));
+        let mut settings = config::load(&env.state.store).unwrap();
+        settings.slack_sends = true;
+        settings.slack_send_mode = SlackSendMode::Automatic;
+        config::save(&env.state.store, &settings).unwrap();
+        let err = call(&env, "slack_update_message", edit()).unwrap_err();
+        assert_eq!(err.kind, kind, "{}", err.message);
+        assert!(err.message.contains(words), "{kind}: {}", err.message);
+        if kind == "forbidden" {
+            assert!(err.message.contains("Sign in again"), "{}", err.message);
+        }
+        let listed = super::sends::list(&env.state);
+        assert_eq!(listed[0].status, super::sends::Status::Failed);
+    }
+}
+
+#[test]
+fn an_edit_is_confirmed_in_the_agent_with_the_new_text() {
+    let (env, calls) = sending(&[], false);
+    let ask = asking(Answer::Accept);
+    let out = super::session::with(
+        Caller {
+            session: Some("s1".into()),
+            client: Some("acme-agent".into()),
+            ask: Some(ask.clone() as Arc<dyn Ask>),
+        },
+        || call(&env, "slack_update_message", edit()),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    let shown = ask.shown.lock().unwrap();
+    assert!(
+        shown[0].starts_with("Edit this Slack message as you?"),
+        "{}",
+        shown[0]
+    );
+    assert!(
+        shown[0].contains("Channel: T0ACME0001/C0ACME0001"),
+        "{}",
+        shown[0]
+    );
+    assert!(shown[0].contains("Message: 1700000000.000100"));
+    assert!(shown[0].contains("New text:\nShip it? (moved to Friday)"));
+    assert!(!shown[0].contains("Reaction:"));
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn editing_messages_is_off_until_switched_on() {
+    use crate::mcp::Capability;
+    assert!(!config::tool_defaults_on(
+        Capability::SlackSends,
+        "slack_update_message"
+    ));
+    assert_eq!(
+        super::sends::send_scope("slack_update_message"),
+        Some("chat:write")
+    );
+}

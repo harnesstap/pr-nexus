@@ -1,0 +1,3 @@
+kind: Added
+body: "Edit a Slack review request after it is posted: Edit Slack request… in the pull request's More actions menu. Agents get slack_update_message, off until you switch it on in Settings → MCP server. Slack's MCP server cannot edit messages, so both use Slack's chat.update with your existing sign-in."
+time: 2026-12-08T00:52:59Z

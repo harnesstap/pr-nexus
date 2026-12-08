@@ -7,7 +7,7 @@ import { ErrorBoundary } from "../ErrorBoundary";
 import "../index.css";
 import { pageFromRows, type PageRequest } from "../list/paging";
 import { DATA_CHANGED_EVENT } from "../api";
-import type { BulkRequest, JiraLinkDto, JiraLinkInput, ListRow, McpClientId, McpOutcome, McpSettings, PrWarning, ReviewTarget, StatsPeriod } from "../api";
+import type { BulkRequest, JiraLinkDto, JiraLinkInput, ListRow, McpClientId, McpOutcome, McpSettings, PrWarning, RequestMessage, ReviewTarget, StatsPeriod } from "../api";
 import { fakeMcp, sampleActivity } from "../settings/fakes";
 import {
   boot,
@@ -495,7 +495,36 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       ? []
       : (slackVariants[(window as { __slackVariant?: string }).__slackVariant ?? ""] ?? slackThreads),
   pr_slack_mentions: () => [],
+  slack_request_messages: () => requestMessages(),
+  edit_slack_request: (args) => {
+    const found = requestMessages().find((message) => message.id === args.messageId);
+    return found ? { ...found, text: args.text } : Promise.reject({ kind: "not_found", message: "This Slack request is not stored anymore." });
+  },
 };
+
+/** Request messages for Edit Slack request; `__editRequests = "several"` adds a second channel. */
+function requestMessages(): RequestMessage[] {
+  const posted = new Date(Date.now() - 20 * 3_600_000).toISOString();
+  const first: RequestMessage = {
+    id: 1,
+    workspace: "Acme",
+    channel_id: "C0ACME0001",
+    channel_name: "web-reviews",
+    ts: "1700000000.000100",
+    text: "Hello team\nCould someone please review `Add address autocomplete to checkout`?\nhttps://github.com/acme/storefront/pull/479\nThanks!",
+    permalink: "https://acme.slack.com/archives/C0ACME0001/p1700000000000100",
+    posted_at: posted,
+    other_prs: 0,
+    blocked: null,
+  };
+  if ((window as { __editRequests?: string }).__editRequests !== "several") {
+    return [first];
+  }
+  return [
+    first,
+    { ...first, id: 2, workspace: "Acme Labs", channel_id: "C0ACMELAB2", channel_name: "platform-reviews", ts: "1700000400.000200", other_prs: 1 },
+  ];
+}
 
 /** The backend's `slack::pr_warnings`: open drafts only. */
 function draftWarnings(row: ListRow): PrWarning[] {

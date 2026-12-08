@@ -1,5 +1,5 @@
 //! Slack writes agents ask for: send, schedule, draft, react, create a
-//! canvas (SPEC §10.1.3).
+//! canvas, edit a message (SPEC §10.1.3).
 //!
 //! Each call names its workspace and becomes a [`Proposal`]. Whether it
 //! waits for the user follows [`SlackSendMode`]: `approve_all` holds every
@@ -189,10 +189,24 @@ pub fn send_tools() -> Vec<ToolSpec> {
             schema_for_type::<CanvasArgs>,
             propose_canvas,
         ),
+        spec(
+            UPDATE_MESSAGE,
+            "Edit a Slack message",
+            leak(format!(
+                "Edit the text of a message the user posted. `channel_id` and `message_ts` \
+                    name the message; `text` replaces its whole text (standard Markdown, as for \
+                    slack_send_message). Slack only lets the user edit their own messages, and a \
+                    workspace can limit how long after posting they can be edited. Slack's MCP \
+                    server has no edit tool, so PR Nexus calls Slack's chat.update with the \
+                    same sign-in.{AFTER}"
+            )),
+            schema_for_type::<UpdateArgs>,
+            propose_update,
+        ),
         ToolSpec {
             name: "slack_get_proposal",
             title: "Check a Slack send",
-            description: "The state of a send, schedule, draft, reaction or canvas this session asked for: \
+            description: "The state of a send, schedule, draft, reaction, canvas or edit this session asked for: \
                 `pending` (waiting for the user), `sent` (with Slack's reply in `result`), `failed` \
                 (Slack's error) or `rejected` by the user.",
             capability: Capability::SlackSends,
@@ -206,6 +220,10 @@ pub fn send_tools() -> Vec<ToolSpec> {
 
 /// The official tool behind `slack_create_canvas`, called under the same name.
 pub const CREATE_CANVAS: &str = "slack_create_canvas";
+
+/// Edits a message. Slack's MCP server has no such tool, so this one is
+/// answered by the Web API `chat.update` (see [`super::upstream::Upstream::editor`]).
+pub const UPDATE_MESSAGE: &str = "slack_update_message";
 
 /// Tool descriptions live for the whole run.
 fn leak(text: String) -> &'static str {
@@ -381,6 +399,19 @@ pub struct CanvasArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateArgs {
+    /// Workspace of the message (required).
+    pub workspace: String,
+    /// Channel or DM of the message (`C…`, `G…`, `D…`); qualified IDs must be this workspace's.
+    pub channel_id: String,
+    /// Timestamp of the message to edit, e.g. `1700000000.000100`.
+    pub message_ts: String,
+    /// The new text, standard Markdown. It replaces the whole message.
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProposalArgs {
     /// `proposal_id` from the send.
     pub proposal_id: u64,
@@ -480,6 +511,40 @@ fn propose_canvas(state: &AppState, arguments: JsonObject) -> Result<Value, AppE
     upstream.insert("title".into(), json!(title));
     upstream.insert("content".into(), json!(content));
     submit(state, &ws, CREATE_CANVAS, None, upstream)
+}
+
+fn propose_update(state: &AppState, arguments: JsonObject) -> Result<Value, AppError> {
+    let UpdateArgs {
+        workspace,
+        channel_id,
+        message_ts,
+        text,
+    } = parse(arguments)?;
+    let message_ts = message_ts.trim();
+    if !pr_nexus_core::review::permalink::is_ts(message_ts) {
+        return Err(validation(
+            "message_ts must be a Slack message timestamp such as 1700000000.000100",
+        ));
+    }
+    if text.trim().is_empty() {
+        return Err(validation("text must not be empty"));
+    }
+    let max = pr_nexus_providers::slack_mcp::chat_update::MAX_TEXT_CHARS;
+    if text.chars().count() > max {
+        return Err(validation(format!("text must be at most {max} characters")));
+    }
+    let ws = target(state, &workspace)?;
+    let channel = channel_in(&ws, &channel_id)?;
+    if channel.starts_with(['U', 'W']) {
+        return Err(validation(
+            "channel_id must be the channel or DM (D…) of the message, not a user ID",
+        ));
+    }
+    let mut upstream = JsonObject::new();
+    upstream.insert("channel_id".into(), json!(channel));
+    upstream.insert("message_ts".into(), json!(message_ts));
+    upstream.insert("text".into(), json!(text));
+    submit(state, &ws, UPDATE_MESSAGE, Some(channel), upstream)
 }
 
 /// Record one write as a proposal, then send it, ask in the agent, or
@@ -652,6 +717,9 @@ pub(super) fn execute(state: &AppState, ws: &Exposed, id: u64) -> Result<Proposa
                 .as_ref()
                 .ok()
                 .and_then(|reply| super::link::for_write(&ws.domain, &tool, &arguments, reply));
+            if outcome.is_ok() && tool == UPDATE_MESSAGE {
+                remember_edit(state, ws, &arguments);
+            }
             (outcome, link)
         }
     };
@@ -673,14 +741,40 @@ pub(super) fn execute(state: &AppState, ws: &Exposed, id: u64) -> Result<Proposa
     Ok(proposal.clone())
 }
 
+/// A review request PR Nexus stored keeps the text an agent edited it to,
+/// and its thread is read from Slack again. Best effort: the edit already
+/// went out.
+fn remember_edit(state: &AppState, ws: &Exposed, arguments: &JsonObject) {
+    let text = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let (Some(channel), Some(ts), Some(new_text)) =
+        (text("channel_id"), text("message_ts"), text("text"))
+    else {
+        return;
+    };
+    let _ = state.store.set_review_message_text_at(
+        ws.account.id,
+        channel.clone(),
+        ts.clone(),
+        new_text,
+    );
+    let _ = state.store.forget_chat_thread(ws.account.id, channel, ts);
+}
+
 /// The user scope Slack wants for each send tool ([Slack MCP server
 /// overview, "OAuth scopes"](https://docs.slack.dev/ai/slack-mcp-server/#oauth-scopes)).
 /// Slack does not list one for drafts; they are messages, so `chat:write`.
+/// An edit is Slack's `chat.update`, which needs `chat:write` too.
 pub(super) fn send_scope(tool: &str) -> Option<&'static str> {
     match tool {
-        "slack_send_message" | "slack_schedule_message" | "slack_send_message_draft" => {
-            Some("chat:write")
-        }
+        "slack_send_message"
+        | "slack_schedule_message"
+        | "slack_send_message_draft"
+        | UPDATE_MESSAGE => Some("chat:write"),
         "slack_add_reaction" => Some("reactions:write"),
         CREATE_CANVAS => Some("canvases:write"),
         _ => None,
@@ -694,10 +788,17 @@ fn explain(tool: &str, mut err: AppError) -> AppError {
     let scope_hint = send_scope(tool)
         .filter(|_| lower.contains("missing_scope"))
         .map(|scope| {
+            let lacks = if err.message.contains(&format!("`{scope}`")) {
+                "This workspace's sign-in lacks it:".to_owned()
+            } else {
+                format!(
+                    "This needs the `{scope}` user scope, which this workspace's sign-in lacks:"
+                )
+            };
             format!(
-                "This needs the `{scope}` user scope, which this workspace's sign-in lacks: \
-                 make sure your Slack app lists it under OAuth & Permissions → User Token Scopes, \
-                 then click Sign in again next to this workspace in PR Nexus → Settings → MCP server."
+                "{lacks} make sure your Slack app lists it under OAuth & Permissions → User Token \
+                 Scopes, then click Sign in again next to this workspace in PR Nexus → Settings → \
+                 MCP server."
             )
         });
     let hint = if scope_hint.is_some() {

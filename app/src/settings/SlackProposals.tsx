@@ -22,6 +22,7 @@ const VERB: Record<string, string> = {
   slack_add_reaction: "React",
   request_reviews: "Request review",
   slack_create_canvas: "Create canvas",
+  slack_update_message: "Edit",
 };
 
 const STATUS: Record<SlackProposal["status"], string> = {
@@ -67,6 +68,9 @@ function body(p: SlackProposal): string {
   }
   if (typeof args.emoji === "string") {
     return `:${args.emoji}: on ${String(args.message_ts)}`;
+  }
+  if (typeof args.text === "string" && typeof args.message_ts === "string") {
+    return `Message ${args.message_ts} becomes:\n${args.text}`;
   }
   return JSON.stringify(args);
 }

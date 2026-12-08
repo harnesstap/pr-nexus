@@ -262,6 +262,13 @@ impl McpControl {
                     Status::Sent if proposal.channel_id.is_none() => {
                         (Outcome::Ok, None, ", created a canvas".to_owned())
                     }
+                    Status::Sent if proposal.tool == sends::UPDATE_MESSAGE => {
+                        let label = super::audit::channel_label(
+                            proposal.channel_name.as_deref(),
+                            proposal.channel_id.as_deref().unwrap_or_default(),
+                        );
+                        (Outcome::Ok, None, format!(", edited a message in {label}"))
+                    }
                     Status::Sent => {
                         let label = super::audit::channel_label(
                             proposal.channel_name.as_deref(),

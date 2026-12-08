@@ -12,6 +12,7 @@ import { Tooltip } from "../Tooltip";
 import { AutoMerge } from "./AutoMerge";
 import { BotReviews } from "./BotReviews";
 import { CloseDialog } from "./CloseDialog";
+import { EditRequestDialog } from "./EditRequestDialog";
 import { BranchAction, BranchCard, BranchError, RebaseConfirm, useBranch } from "./BranchCard";
 import { Expander } from "./Expander";
 import { NoteSection } from "./NoteSection";
@@ -100,6 +101,9 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
   const [width, setWidth] = useState(storedWidth);
   const [flipping, setFlipping] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
+  const [editRequest, setEditRequest] = useState(false);
+  /** Bumped after a Slack request edit so the Slack card reads the thread again. */
+  const [slackEdits, setSlackEdits] = useState(0);
   const panelRef = useRef<HTMLElement>(null);
   const branch = useBranch({
     api,
@@ -327,6 +331,7 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
               muted={row.muted}
               onSnooze={onSnooze}
               onMute={onMute}
+              onEditRequest={row.slack ? () => setEditRequest(true) : undefined}
             />
           )}
           <CloseButton label="Close details" onClick={onClose} />
@@ -389,7 +394,7 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
               </section>
             )}
             {/* The one primary action, right under "can I merge": asking for review is what unblocks it. */}
-            {!ephemeral && <SlackLine api={api} prId={row.id} version={version} minBumpHours={minBumpHours} onOpen={onOpen} onRequest={onRequestReview} workspaces={slack?.workspaces} />}
+            {!ephemeral && <SlackLine api={api} prId={row.id} version={version + slackEdits} minBumpHours={minBumpHours} onOpen={onOpen} onRequest={onRequestReview} workspaces={slack?.workspaces} />}
             {overviewError && (
               <p className="text-xs text-amber-200">
                 Showing the copy from {ago(overview.fetched_at, new Date())}; refreshing failed: {overviewError}
@@ -403,7 +408,7 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
           </>
         )}
         {!overview && !ephemeral && (
-          <SlackLine api={api} prId={row.id} version={version} minBumpHours={minBumpHours} onOpen={onOpen} onRequest={onRequestReview} workspaces={slack?.workspaces} />
+          <SlackLine api={api} prId={row.id} version={version + slackEdits} minBumpHours={minBumpHours} onOpen={onOpen} onRequest={onRequestReview} workspaces={slack?.workspaces} />
         )}
         {!ephemeral && <NoteSection api={api} prId={row.id} />}
         {!ephemeral && <div>
@@ -421,6 +426,15 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
         </div>}
         {overview && <p className="text-[11px] text-slate-600">Updated {ago(overview.fetched_at, new Date())}</p>}
       </div>
+      {editRequest && (
+        <EditRequestDialog
+          api={api}
+          prId={row.id}
+          onDismiss={() => setEditRequest(false)}
+          onEdited={() => setSlackEdits((count) => count + 1)}
+          onNotice={onNotice}
+        />
+      )}
       {confirmClose && (
         <CloseDialog
           api={api}
@@ -536,6 +550,7 @@ function HeaderMenu({
   muted,
   onSnooze,
   onMute,
+  onEditRequest,
 }: {
   canClose: boolean;
   onClosePr: () => void;
@@ -543,6 +558,8 @@ function HeaderMenu({
   muted: boolean;
   onSnooze?: (choice: "day" | "week" | "activity" | "off") => void;
   onMute?: (muted: boolean) => void;
+  /** Set when a Slack review request was posted for this pull request. */
+  onEditRequest?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -596,10 +613,10 @@ function HeaderMenu({
       Close PR
     </button>
   );
-  const attention = onSnooze || onMute;
+  const attention = onSnooze || onMute || onEditRequest;
   return (
     <div ref={ref} className="relative" onKeyDown={onMenuKey}>
-      <Tooltip label="More actions" detail={attention ? "Snooze, mute, or close this pull request" : "Close this pull request"} align="end">
+      <Tooltip label="More actions" detail={onSnooze || onMute ? "Snooze, mute, or close this pull request" : "Close this pull request"} align="end">
         <button
           type="button"
           aria-label="More actions"
@@ -622,6 +639,8 @@ function HeaderMenu({
           {onSnooze && pick("Snooze until update", () => onSnooze("activity"))}
           {onSnooze && snoozed && pick("Unsnooze", () => onSnooze("off"))}
           {onMute && pick(muted ? "Unmute" : "Mute", () => onMute(!muted))}
+          {onEditRequest && (onSnooze || onMute) && <div role="separator" className="my-1 h-px bg-slate-800" />}
+          {onEditRequest && pick("Edit Slack request…", onEditRequest)}
           {attention && <div role="separator" className="my-1 h-px bg-slate-800" />}
           {canClose ? (
             item

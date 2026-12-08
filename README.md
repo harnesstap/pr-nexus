@@ -13,7 +13,7 @@ All your open GitHub pull requests in one desktop app, grouped by project. Ask t
 - **One list for your PRs.** It shows the PRs you opened and the ones waiting for your review, across the GitHub orgs you pick, and you can save your own views. It refreshes in the background.
 - **Grouped by project.** You put PRs into projects by hand or with rules (repo, label, branch, title, ticket key), and can link projects to Jira.
 - **Spot stuck PRs.** Quick filters and row cues show failing checks, conflicts, drafts, requested changes and reviews that have waited too long.
-- **Review requests on Slack.** PR Nexus finds the owning teams from CODEOWNERS, maps each team to its Slack channel, and previews the message before it sends it. Later you can bump the same thread. It also works in bulk across several PRs.
+- **Review requests on Slack.** PR Nexus finds the owning teams from CODEOWNERS, maps each team to its Slack channel, and previews the message before it sends it. Later you can bump the same thread, or fix a typo with **Edit Slack request…** in the PR's **…** menu. It also works in bulk across several PRs.
 - **Act on a PR without leaving the app.** You can mark a PR ready, convert it to draft, toggle auto-merge, update the branch, and keep notes and stars.
 - **Approve in batches.** Select several PRs, such as a set of dependency bumps, and approve them in one go. PR Nexus checks each one on GitHub first and tells you which it skips and why.
 - **Keyboard first.** <kbd>⌘K</kbd> (<kbd>Ctrl+K</kbd> on Linux and Windows) opens the command palette. Press <kbd>?</kbd> to list the shortcuts.
@@ -79,8 +79,9 @@ The MCP server is off by default. To turn it on, open **Settings → MCP server*
 - read Slack in the workspaces you expose, including screenshots and other pictures shared there;
 - send Slack messages, including review requests for several PRs at once (`request_reviews`);
 - create Slack canvases (`slack_create_canvas`), for example a list of PRs waiting for review. This tool is off until you switch it on, and it needs the `canvases:write` scope, so sign in to the workspace again after updating.
+- edit a Slack message you posted (`slack_update_message`). This tool is off until you switch it on. Slack's MCP server can't edit messages, so PR Nexus calls Slack's `chat.update` directly with the same sign-in.
 
-Slack messages wait for your approval unless you allow specific channels. Canvases always wait for your approval unless you choose fully automatic sends. Every call is listed in the activity log on that screen. Its **Stats** tab shows how fast your own PRs get a first review and who you ask most (7, 30 or 90 days, per repo or org); agents can read the same numbers with `get_review_stats`. Tools act on the active profile unless the agent passes a `profile`.
+Slack messages and edits wait for your approval unless you allow specific channels. Canvases always wait for your approval unless you choose fully automatic sends. Every call is listed in the activity log on that screen. Its **Stats** tab shows how fast your own PRs get a first review and who you ask most (7, 30 or 90 days, per repo or org); agents can read the same numbers with `get_review_stats`. Tools act on the active profile unless the agent passes a `profile`.
 
 ## Privacy and security
 

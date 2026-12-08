@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use pr_nexus_core::domain::Account;
+use pr_nexus_core::error::ProviderError;
 use pr_nexus_providers::slack_mcp::schema::ToolImage;
 use pr_nexus_providers::slack_mcp::{self, RmcpSession, ToolCaller};
 use rmcp::model::JsonObject;
@@ -43,6 +44,12 @@ pub trait Upstream: Send + Sync {
     fn enterprise(&self, state: &AppState, account: &Account) -> Option<String>;
     /// The scopes the grant lists; `None` when unknown.
     fn granted_scopes(&self, state: &AppState, account: &Account) -> Option<Vec<String>>;
+    /// Who answers [`super::sends::UPDATE_MESSAGE`]. Slack's MCP server has
+    /// no edit tool, so the official upstream answers it with the Web API
+    /// `chat.update`; fixtures and tests answer it like any other tool.
+    fn editor(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        self.caller(state, ws)
+    }
 }
 
 /// The official Slack MCP server, one session per account.
@@ -75,6 +82,60 @@ impl Upstream for Official {
     fn granted_scopes(&self, state: &AppState, account: &Account) -> Option<Vec<String>> {
         crate::slack::granted_scopes(state, account)
     }
+
+    fn editor(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        Ok(Arc::new(WebEditor {
+            vault: state.vault.clone(),
+            demo: state.demo,
+            account: ws.account.clone(),
+        }))
+    }
+}
+
+/// Answers `slack_update_message` with `chat.update` (§7.11): the second
+/// direct Web API call, because Slack's MCP server cannot edit a message.
+struct WebEditor {
+    vault: Arc<pr_nexus_providers::vault::Vault>,
+    demo: bool,
+    account: Account,
+}
+
+impl ToolCaller for WebEditor {
+    fn call(
+        &self,
+        tool: &str,
+        arguments: JsonObject,
+    ) -> Result<slack_mcp::schema::ToolOutput, ProviderError> {
+        if tool != super::sends::UPDATE_MESSAGE {
+            return Err(ProviderError::Unsupported(format!(
+                "{tool} is not answered by the Web API"
+            )));
+        }
+        let text = |key: &str| {
+            arguments
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+        };
+        let updated = crate::slack_edit::update_message(
+            &self.vault,
+            self.demo,
+            &self.account,
+            text("channel_id"),
+            text("message_ts"),
+            text("text"),
+        )?;
+        Ok(slack_mcp::schema::ToolOutput {
+            text: serde_json::json!({
+                "ok": true,
+                "channel": updated.channel,
+                "ts": updated.ts,
+                "text": updated.text,
+            })
+            .to_string(),
+            ..Default::default()
+        })
+    }
 }
 
 /// Requests per minute Slack allows a tool, per user and workspace.
@@ -89,6 +150,8 @@ pub fn per_minute(tool: &str) -> usize {
         "slack_get_reactions" | "slack_read_canvas" => 50,
         "slack_read_channel" | "slack_read_thread" => 50,
         "slack_schedule_message" | "slack_add_reaction" => 50,
+        // `chat.update` is Tier 3.
+        "slack_update_message" => 50,
         // Slack documents "special" limits for sends; one a second at most.
         "slack_send_message" | "slack_send_message_draft" => 20,
         // `canvases.create` is Tier 2.
@@ -236,13 +299,19 @@ impl SlackProxy {
             err.retry_at = Some((chrono::Utc::now() + wait).to_rfc3339());
             return Err(err);
         }
-        let caller = self.upstream(state).caller(state, ws)?;
+        let upstream = self.upstream(state);
+        let caller = if tool == super::sends::UPDATE_MESSAGE {
+            upstream.editor(state, ws)?
+        } else {
+            upstream.caller(state, ws)?
+        };
         let output = caller.call(tool, arguments).map_err(|err| {
-            if matches!(err, pr_nexus_core::error::ProviderError::Unauthorized(_)) {
+            if matches!(err, ProviderError::Unauthorized(_)) {
                 crate::slack::mark_rejected(state, ws.account.id.0);
                 lock(&self.official.sessions).remove(&ws.account.id.0);
             }
-            AppError::from(err)
+            // Slack's wording for a rate limit, not GitHub's.
+            crate::slack::slack_error(pr_nexus_core::error::CoreError::Provider(err))
         })?;
         if output.is_error {
             return Err(slack_mcp::schema::map_error(tool, &output.text, None).into());
