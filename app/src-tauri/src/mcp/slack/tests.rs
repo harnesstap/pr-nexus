@@ -1797,7 +1797,8 @@ impl Upstream for EditRefused {
 #[test]
 fn edit_errors_say_what_to_do() {
     use pr_nexus_providers::slack_mcp::chat_update::map_error;
-    let cases: [(fn() -> ProviderError, &str, &str); 5] = [
+    type Case = (fn() -> ProviderError, &'static str, &'static str);
+    let cases: [Case; 5] = [
         (
             || map_error("missing_scope", None),
             "forbidden",
