@@ -507,12 +507,55 @@ pub fn note_slack_workspace_added(state: &crate::state::AppState) -> Result<(), 
         // The "Slack sends" category too, so those tools can be used. The
         // approval, elicitation and auto-send rules are untouched.
         let settings = McpSettings {
+            slack_reads: true,
             slack_sends: true,
             ..McpSettings::default()
         };
         settings::put_json(store.home(), SETTINGS_KEY, &settings)?;
     }
     Ok(())
+}
+
+/// A Slack workspace that is about to be stored (or was just stored in
+/// demo mode), by team ID. On the new-default path, a workspace connected
+/// for the first time is ticked under "Workspaces agents may read" in the
+/// active profile, later workspaces included (§10.1.2). A workspace that is
+/// already stored (signing in again) keeps the user's choice, so unticking
+/// it sticks. Old-rule installs never tick a workspace by themselves.
+pub fn expose_new_slack_workspace(
+    state: &crate::state::AppState,
+    team_id: &str,
+) -> Result<(), AppError> {
+    let store = &state.store;
+    if !read::<bool>(store.home(), SLACK_SEND_DEFAULTS_KEY)?.unwrap_or(false) {
+        return Ok(());
+    }
+    let team_id = team_id.trim();
+    if team_id.is_empty() || slack_workspace_stored(state, team_id)? {
+        return Ok(());
+    }
+    let mut policy = match read::<SendPolicy>(store.get(), SEND_POLICY_KEY)? {
+        Some(policy) => policy,
+        None if store.is_home() => {
+            SendPolicy::of(&read::<McpSettings>(store.home(), SETTINGS_KEY)?.unwrap_or_default())
+        }
+        None => SendPolicy::default(),
+    };
+    if policy.slack_workspaces.iter().any(|team| team == team_id) {
+        return Ok(());
+    }
+    policy.slack_workspaces.push(team_id.to_owned());
+    settings::put_json(store.get(), SEND_POLICY_KEY, &policy)?;
+    Ok(())
+}
+
+/// Whether the active profile already has this Slack team stored, kept
+/// history rows included.
+fn slack_workspace_stored(state: &crate::state::AppState, team_id: &str) -> Result<bool, AppError> {
+    Ok(state.store.list_accounts()?.iter().any(|account| {
+        account.kind == pr_nexus_core::domain::AccountKind::Slack
+            && account.slack_team_id() == Some(team_id)
+    }))
 }
 
 #[cfg(test)]
@@ -551,6 +594,7 @@ mod first_workspace_tests {
         assert!(flag(&state));
         let settings = load(&state.store).unwrap();
         assert!(settings.slack_sends, "the Slack sends category is on too");
+        assert!(settings.slack_reads, "Slack reads is on too");
         assert_eq!(settings.slack_send_mode, SlackSendMode::Allowlist);
         assert!(settings.slack_auto_send_channels.is_empty());
         for tool in [
@@ -580,6 +624,48 @@ mod first_workspace_tests {
         // A second workspace changes nothing.
         note_slack_workspace_added(&state).unwrap();
         assert!(flag(&state));
+    }
+
+    /// Connects `team` the way `slack_connect` does: decide, tick, store.
+    fn connect(state: &AppState, team: &str) {
+        note_slack_workspace_added(state).unwrap();
+        expose_new_slack_workspace(state, team).unwrap();
+        state.store.upsert_account(slack(team)).unwrap();
+    }
+
+    fn ticked(state: &AppState) -> Vec<String> {
+        load(&state.store).unwrap().slack_workspaces
+    }
+
+    #[test]
+    fn the_new_default_path_ticks_each_newly_connected_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("test.db"), false);
+        connect(&state, "T0ACME0001");
+        assert_eq!(ticked(&state), ["T0ACME0001"]);
+        connect(&state, "T0ACMELAB1");
+        assert_eq!(ticked(&state), ["T0ACME0001", "T0ACMELAB1"]);
+
+        // The user unticks the first workspace.
+        let settings = load(&state.store).unwrap();
+        let unticked = McpSettings {
+            slack_workspaces: vec!["T0ACMELAB1".into()],
+            ..settings
+        };
+        save(&state.store, &unticked).unwrap();
+        // Signing in to it again does not tick it again.
+        connect(&state, "T0ACME0001");
+        assert_eq!(ticked(&state), ["T0ACMELAB1"]);
+    }
+
+    #[test]
+    fn the_old_rule_never_ticks_a_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("test.db"), false);
+        state.store.upsert_account(slack("T0ACME0001")).unwrap();
+        connect(&state, "T0ACMELAB1");
+        assert!(!flag(&state));
+        assert!(ticked(&state).is_empty());
     }
 
     #[test]

@@ -656,6 +656,7 @@ pub async fn slack_connect(
     if state.demo {
         return blocking::run(move || {
             note_slack_added(&state, agents.as_deref());
+            expose_slack_workspace(&state, agents.as_deref(), "T0DEMO");
             demo_connect(&state)
         })
         .await;
@@ -700,6 +701,7 @@ pub async fn slack_connect(
     let connected = result.map_err(auth_error)?;
     blocking::run(move || {
         note_slack_added(&state, agents.as_deref());
+        expose_slack_workspace(&state, agents.as_deref(), &connected.team_id);
         let account = state.store.upsert_account(Account {
             id: AccountId(0),
             kind: AccountKind::Slack,
@@ -1444,6 +1446,23 @@ pub(crate) fn slack_error(err: CoreError) -> AppError {
 fn note_slack_added(state: &AppState, agents: Option<&crate::mcp::control::McpControl>) {
     if let Err(err) = crate::mcp::config::note_slack_workspace_added(state) {
         tracing::warn!(error = %err, "could not record the first Slack workspace for send tool defaults");
+        return;
+    }
+    if let Some(agents) = agents {
+        agents.reload_settings();
+    }
+}
+
+/// Before a Slack workspace is stored: on the new-default
+/// path, tick a workspace connected for the first time under "Workspaces
+/// agents may read". Best effort, like [`note_slack_added`].
+fn expose_slack_workspace(
+    state: &AppState,
+    agents: Option<&crate::mcp::control::McpControl>,
+    team_id: &str,
+) {
+    if let Err(err) = crate::mcp::config::expose_new_slack_workspace(state, team_id) {
+        tracing::warn!(error = %err, "could not tick the new Slack workspace for agents");
         return;
     }
     if let Some(agents) = agents {
