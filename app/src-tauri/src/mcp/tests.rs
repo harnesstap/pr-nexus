@@ -857,7 +857,14 @@ fn the_settings_catalog_is_the_registry() {
         assert!(!info.description.contains('\n'));
         assert!(info.defaults_on, "{} defaults off", spec.name);
     }
-    for name in super::config::SLACK_SEND_BASELINE {
+    for name in [
+        "request_reviews",
+        "slack_add_reaction",
+        "slack_get_proposal",
+        "slack_schedule_message",
+        "slack_send_message",
+        "slack_send_message_draft",
+    ] {
         let spec = registry.iter().find(|spec| spec.name == *name);
         assert!(
             spec.is_some_and(|spec| spec.capability == Capability::SlackSends),

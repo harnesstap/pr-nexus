@@ -96,7 +96,8 @@ pub struct McpSettings {
     pub disabled_tools: Vec<String>,
     /// Kept for compatibility with settings saved before every Slack send
     /// tool defaulted on: it named the send tools outside
-    /// [`SLACK_SEND_BASELINE`] the user had switched on. Every send tool
+    /// the baseline (the send tools that existed when per-tool switches
+    /// shipped) the user had switched on. Every send tool
     /// now defaults on, so this list no longer changes anything; a tool is
     /// off only when named in [`McpSettings::disabled_tools`].
     pub enabled_slack_send_tools: Vec<String>,
@@ -109,19 +110,6 @@ pub struct McpSettings {
     #[serde(skip)]
     pub slack_send_tools_default_on: bool,
 }
-
-/// Slack send tools that existed when per-tool switches shipped. Kept so
-/// the saved format and its documentation stay readable; it no longer
-/// decides a default, because every Slack send tool defaults on, tools
-/// added in later releases included (§9, §10.1.3).
-pub const SLACK_SEND_BASELINE: &[&str] = &[
-    "request_reviews",
-    "slack_add_reaction",
-    "slack_get_proposal",
-    "slack_schedule_message",
-    "slack_send_message",
-    "slack_send_message_draft",
-];
 
 impl Default for McpSettings {
     fn default() -> Self {
@@ -448,25 +436,6 @@ mod tests {
         assert_eq!(
             noisy.enabled_slack_send_tools,
             vec!["slack_future_send".to_owned()]
-        );
-    }
-
-    #[test]
-    fn slack_send_baseline_is_sorted_and_lists_the_first_send_tools() {
-        let mut sorted = SLACK_SEND_BASELINE.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted, SLACK_SEND_BASELINE);
-        assert_eq!(
-            SLACK_SEND_BASELINE,
-            [
-                "request_reviews",
-                "slack_add_reaction",
-                "slack_get_proposal",
-                "slack_schedule_message",
-                "slack_send_message",
-                "slack_send_message_draft",
-            ]
         );
     }
 }
