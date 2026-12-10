@@ -93,6 +93,16 @@ impl McpControl {
         self.shared.settings.read().expect("mcp settings").clone()
     }
 
+    /// Reads the settings again after they changed outside Settings, such
+    /// as the send tool defaults set when the first Slack workspace is
+    /// connected. A read failure keeps the cached settings.
+    pub fn reload_settings(&self) {
+        match config::load(&self.shared.state.store) {
+            Ok(settings) => *self.shared.settings.write().expect("mcp settings") = settings,
+            Err(err) => tracing::warn!(error = %err, "could not reload the MCP settings"),
+        }
+    }
+
     pub fn status(&self) -> McpStatus {
         self.status.read().expect("mcp status").clone()
     }
@@ -335,8 +345,12 @@ pub async fn mcp_settings(mcp: State<'_, Arc<McpControl>>) -> Result<McpView, Ap
 /// The tools Settings lists under each capability: name, one-line
 /// description and category, from the server registry.
 #[tauri::command]
-pub async fn mcp_tools() -> Result<Vec<super::tools::ToolInfo>, AppError> {
-    Ok(super::tools::catalog())
+pub async fn mcp_tools(
+    mcp: State<'_, Arc<McpControl>>,
+) -> Result<Vec<super::tools::ToolInfo>, AppError> {
+    Ok(super::tools::catalog(
+        mcp.settings().slack_send_tools_default_on,
+    ))
 }
 
 /// Saves the Agents (MCP) settings and starts or stops the server.

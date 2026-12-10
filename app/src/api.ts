@@ -1073,8 +1073,9 @@ export interface McpToolInfo {
   description: string;
   category: McpCapability;
   /**
-   * False for a Slack send tool added after per-tool switches shipped.
-   * Those stay off until listed in `enabled_slack_send_tools`.
+   * False for a Slack send tool added after per-tool switches shipped,
+   * unless the first Slack workspace was connected before any MCP settings
+   * were saved; then every send tool defaults on.
    */
   defaults_on: boolean;
 }

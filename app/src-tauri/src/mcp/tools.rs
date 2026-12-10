@@ -3,7 +3,8 @@
 //!
 //! Adding a tool: add a [`ToolSpec`] to [`registry`] with the
 //! [`Capability`] it needs. Listing, gating and auditing follow. A new
-//! Slack send tool defaults off in Settings (it is not in
+//! Slack send tool defaults off in Settings unless the settings say every
+//! send tool defaults on (it is not in
 //! [`super::config::SLACK_SEND_BASELINE`]); a new tool in any other
 //! capability defaults on.
 
@@ -70,20 +71,26 @@ pub struct ToolInfo {
     pub name: &'static str,
     pub description: String,
     pub category: Capability,
-    /// False for a Slack send tool outside [`super::config::SLACK_SEND_BASELINE`].
+    /// False for a Slack send tool outside [`super::config::SLACK_SEND_BASELINE`],
+    /// unless every send tool defaults on.
     pub defaults_on: bool,
 }
 
 /// The tools Settings shows, in registry order. This is the same list the
-/// server gates, not a second copy.
-pub fn catalog() -> Vec<ToolInfo> {
+/// server gates, not a second copy. `all_send_tools_on` is
+/// [`super::config::McpSettings::slack_send_tools_default_on`].
+pub fn catalog(all_send_tools_on: bool) -> Vec<ToolInfo> {
     registry()
         .into_iter()
         .map(|spec| ToolInfo {
             name: spec.name,
             description: one_line(spec.description),
             category: spec.capability,
-            defaults_on: super::config::tool_defaults_on(spec.capability, spec.name),
+            defaults_on: super::config::tool_defaults_on(
+                spec.capability,
+                spec.name,
+                all_send_tools_on,
+            ),
         })
         .collect()
 }

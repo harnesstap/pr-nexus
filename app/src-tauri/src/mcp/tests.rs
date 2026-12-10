@@ -847,7 +847,7 @@ async fn one_slack_send_tool_can_be_off_while_the_category_is_on() {
 
 #[test]
 fn the_settings_catalog_is_the_registry() {
-    let tools = super::tools::catalog();
+    let tools = super::tools::catalog(false);
     let registry = super::tools::registry();
     assert_eq!(tools.len(), registry.len());
     for (info, spec) in tools.iter().zip(&registry) {
@@ -857,7 +857,7 @@ fn the_settings_catalog_is_the_registry() {
         assert!(!info.description.contains('\n'));
         assert_eq!(
             info.defaults_on,
-            super::config::tool_defaults_on(spec.capability, spec.name)
+            super::config::tool_defaults_on(spec.capability, spec.name, false)
         );
     }
     for name in super::config::SLACK_SEND_BASELINE {
