@@ -884,10 +884,21 @@ fn drop_github_accounts(state: &AppState, accounts: &[Account]) -> Result<(), Ap
 /// Pull request ids are reused by SQLite once their rows are deleted, so a
 /// kept entry could be shown for another account's pull request.
 fn forget_github_caches(state: &AppState) {
-    let poisoned = std::sync::PoisonError::into_inner;
-    state.github_clients.lock().unwrap_or_else(poisoned).clear();
-    state.owners.lock().unwrap_or_else(poisoned).clear();
-    state.owner_refresh.lock().unwrap_or_else(poisoned).clear();
+    state
+        .github_clients
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    state
+        .owners
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    state
+        .owner_refresh
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
     state.branch_cache.clear();
     state.list_cache.clear();
 }
@@ -2561,7 +2572,7 @@ mod tests {
                 external_id: "T_ACME".into(),
                 slack_workspace: Some("acme".into()),
                 login: "ada".into(),
-                auth_mode: AuthMode::Slack,
+                auth_mode: AuthMode::SlackMcpOauth,
                 keychain_key: Some("slack:T_ACME".into()),
                 created_at: Utc::now(),
             })
