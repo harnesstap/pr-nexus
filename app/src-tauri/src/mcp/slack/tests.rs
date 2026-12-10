@@ -1535,23 +1535,15 @@ fn canvas_links_come_from_slacks_reply() {
 }
 
 #[test]
-fn creating_canvases_is_off_until_switched_on() {
+fn creating_canvases_defaults_on() {
     use crate::mcp::Capability;
-    assert!(!config::tool_defaults_on(
-        Capability::SlackSends,
-        "slack_create_canvas",
-        false
-    ));
-    assert!(config::tool_defaults_on(
-        Capability::SlackSends,
-        "slack_send_message",
-        false
-    ));
-    assert!(config::tool_defaults_on(
-        Capability::SlackSends,
-        "slack_create_canvas",
-        true
-    ));
+    let saved = config::McpSettings::default();
+    assert!(saved.tool_selected(Capability::SlackSends, "slack_create_canvas"));
+    let off = config::McpSettings {
+        disabled_tools: vec!["slack_create_canvas".into()],
+        ..config::McpSettings::default()
+    };
+    assert!(!off.tool_selected(Capability::SlackSends, "slack_create_canvas"));
 }
 
 /// Slack answers a picture with an image block, and a bad one in the same
@@ -1877,18 +1869,10 @@ fn an_edit_is_confirmed_in_the_agent_with_the_new_text() {
 }
 
 #[test]
-fn editing_messages_is_off_until_switched_on() {
+fn editing_messages_defaults_on() {
     use crate::mcp::Capability;
-    assert!(!config::tool_defaults_on(
-        Capability::SlackSends,
-        "slack_update_message",
-        false
-    ));
-    assert!(config::tool_defaults_on(
-        Capability::SlackSends,
-        "slack_update_message",
-        true
-    ));
+    let saved = config::McpSettings::default();
+    assert!(saved.tool_selected(Capability::SlackSends, "slack_update_message"));
     assert_eq!(
         super::sends::send_scope("slack_update_message"),
         Some("chat:write")

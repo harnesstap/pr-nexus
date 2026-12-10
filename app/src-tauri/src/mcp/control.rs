@@ -346,11 +346,9 @@ pub async fn mcp_settings(mcp: State<'_, Arc<McpControl>>) -> Result<McpView, Ap
 /// description and category, from the server registry.
 #[tauri::command]
 pub async fn mcp_tools(
-    mcp: State<'_, Arc<McpControl>>,
+    _mcp: State<'_, Arc<McpControl>>,
 ) -> Result<Vec<super::tools::ToolInfo>, AppError> {
-    Ok(super::tools::catalog(
-        mcp.settings().slack_send_tools_default_on,
-    ))
+    Ok(super::tools::catalog())
 }
 
 /// Saves the Agents (MCP) settings and starts or stops the server.

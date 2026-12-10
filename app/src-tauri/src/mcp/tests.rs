@@ -847,7 +847,7 @@ async fn one_slack_send_tool_can_be_off_while_the_category_is_on() {
 
 #[test]
 fn the_settings_catalog_is_the_registry() {
-    let tools = super::tools::catalog(false);
+    let tools = super::tools::catalog();
     let registry = super::tools::registry();
     assert_eq!(tools.len(), registry.len());
     for (info, spec) in tools.iter().zip(&registry) {
@@ -855,13 +855,17 @@ fn the_settings_catalog_is_the_registry() {
         assert_eq!(info.category, spec.capability);
         assert!(!info.description.is_empty());
         assert!(!info.description.contains('\n'));
-        assert_eq!(
-            info.defaults_on,
-            super::config::tool_defaults_on(spec.capability, spec.name, false)
-        );
+        assert!(info.defaults_on, "{} defaults off", spec.name);
     }
-    for name in super::config::SLACK_SEND_BASELINE {
-        let spec = registry.iter().find(|spec| spec.name == *name);
+    for name in [
+        "request_reviews",
+        "slack_add_reaction",
+        "slack_get_proposal",
+        "slack_schedule_message",
+        "slack_send_message",
+        "slack_send_message_draft",
+    ] {
+        let spec = registry.iter().find(|spec| spec.name == name);
         assert!(
             spec.is_some_and(|spec| spec.capability == Capability::SlackSends),
             "{name} is not a Slack send tool"
