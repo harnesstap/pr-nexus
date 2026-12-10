@@ -865,7 +865,7 @@ fn the_settings_catalog_is_the_registry() {
         "slack_send_message",
         "slack_send_message_draft",
     ] {
-        let spec = registry.iter().find(|spec| spec.name == *name);
+        let spec = registry.iter().find(|spec| spec.name == name);
         assert!(
             spec.is_some_and(|spec| spec.capability == Capability::SlackSends),
             "{name} is not a Slack send tool"
