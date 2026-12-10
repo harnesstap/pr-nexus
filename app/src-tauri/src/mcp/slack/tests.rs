@@ -1539,11 +1539,18 @@ fn creating_canvases_is_off_until_switched_on() {
     use crate::mcp::Capability;
     assert!(!config::tool_defaults_on(
         Capability::SlackSends,
-        "slack_create_canvas"
+        "slack_create_canvas",
+        false
     ));
     assert!(config::tool_defaults_on(
         Capability::SlackSends,
-        "slack_send_message"
+        "slack_send_message",
+        false
+    ));
+    assert!(config::tool_defaults_on(
+        Capability::SlackSends,
+        "slack_create_canvas",
+        true
     ));
 }
 
@@ -1874,7 +1881,13 @@ fn editing_messages_is_off_until_switched_on() {
     use crate::mcp::Capability;
     assert!(!config::tool_defaults_on(
         Capability::SlackSends,
-        "slack_update_message"
+        "slack_update_message",
+        false
+    ));
+    assert!(config::tool_defaults_on(
+        Capability::SlackSends,
+        "slack_update_message",
+        true
     ));
     assert_eq!(
         super::sends::send_scope("slack_update_message"),

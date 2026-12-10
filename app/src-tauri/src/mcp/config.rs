@@ -99,12 +99,22 @@ pub struct McpSettings {
     /// default. Other capabilities ignore it: a new tool there defaults on
     /// and is turned off only through [`McpSettings::disabled_tools`].
     pub enabled_slack_send_tools: Vec<String>,
+    /// Every Slack send tool defaults on, tools added in later releases
+    /// included; one is off only when named in
+    /// [`McpSettings::disabled_tools`]. Read from
+    /// [`SLACK_SEND_DEFAULTS_KEY`], not from the saved settings, so a save
+    /// from Settings never changes it. Set when the first Slack workspace
+    /// is connected and no MCP settings were saved before (§10.1.1).
+    #[serde(skip)]
+    pub slack_send_tools_default_on: bool,
 }
 
-/// Slack send tools that existed when per-tool switches shipped. A send
-/// tool that is not listed here defaults off, because a send acts as the
-/// user. Do not add a newly introduced send tool: leave it out so existing
-/// settings keep it off until the user turns it on.
+/// Slack send tools that existed when per-tool switches shipped. For
+/// settings that are not [`McpSettings::slack_send_tools_default_on`], a
+/// send tool that is not listed here defaults off, because a send acts as
+/// the user. Do not add a newly introduced send tool: leave it out so those
+/// settings keep it off until the user turns it on. Settings marked
+/// `slack_send_tools_default_on` default every send tool on.
 pub const SLACK_SEND_BASELINE: &[&str] = &[
     "request_reviews",
     "slack_add_reaction",
@@ -116,9 +126,11 @@ pub const SLACK_SEND_BASELINE: &[&str] = &[
 
 /// Whether `name` is on until the user switches it off. Slack send tools
 /// outside [`SLACK_SEND_BASELINE`] are off until named in
-/// [`McpSettings::enabled_slack_send_tools`].
-pub fn tool_defaults_on(capability: Capability, name: &str) -> bool {
+/// [`McpSettings::enabled_slack_send_tools`], unless `all_send_tools_on`
+/// ([`McpSettings::slack_send_tools_default_on`]).
+pub fn tool_defaults_on(capability: Capability, name: &str, all_send_tools_on: bool) -> bool {
     !matches!(capability, Capability::SlackSends)
+        || all_send_tools_on
         || SLACK_SEND_BASELINE.binary_search(&name).is_ok()
 }
 
@@ -139,6 +151,7 @@ impl Default for McpSettings {
             extra_allowed_hosts: Vec::new(),
             disabled_tools: Vec::new(),
             enabled_slack_send_tools: Vec::new(),
+            slack_send_tools_default_on: false,
         }
     }
 }
@@ -165,7 +178,7 @@ impl McpSettings {
         if self.disabled_tools.iter().any(|tool| tool == name) {
             return false;
         }
-        tool_defaults_on(capability, name)
+        tool_defaults_on(capability, name, self.slack_send_tools_default_on)
             || self
                 .enabled_slack_send_tools
                 .iter()
@@ -264,6 +277,8 @@ fn read<T: serde::de::DeserializeOwned>(store: &Store, key: &str) -> Result<Opti
 /// default profile's policy falls back to what was saved before profiles.
 pub fn load(store: &StoreSlot) -> Result<McpSettings, AppError> {
     let mut settings: McpSettings = read(store.home(), SETTINGS_KEY)?.unwrap_or_default();
+    settings.slack_send_tools_default_on =
+        read::<bool>(store.home(), SLACK_SEND_DEFAULTS_KEY)?.unwrap_or(false);
     match read::<SendPolicy>(store.get(), SEND_POLICY_KEY)? {
         Some(policy) => policy.apply(&mut settings),
         None if store.is_home() => {}
@@ -292,6 +307,9 @@ pub fn save(store: &StoreSlot, value: &McpSettings) -> Result<McpSettings, AppEr
     }
     settings::put_json(store.home(), SETTINGS_KEY, &global)?;
     settings::put_json(store.get(), SEND_POLICY_KEY, &SendPolicy::of(&value))?;
+    let mut value = value;
+    value.slack_send_tools_default_on =
+        read::<bool>(store.home(), SLACK_SEND_DEFAULTS_KEY)?.unwrap_or(false);
     Ok(value)
 }
 
@@ -441,5 +459,146 @@ mod tests {
                 "slack_send_message_draft",
             ]
         );
+    }
+}
+
+/// Settings key saying a Slack workspace was connected after this version
+/// shipped. Written once, before the first such workspace is stored.
+pub const SLACK_CONNECTED_SINCE_KEY: &str = "mcp.slack_connected_since_send_defaults";
+
+/// Settings key holding `true` when every Slack send tool defaults on.
+pub const SLACK_SEND_DEFAULTS_KEY: &str = "mcp.slack_send_tools_default_on";
+
+/// Whether any profile has a Slack workspace stored, kept history rows
+/// included.
+fn any_slack_workspace(state: &crate::state::AppState) -> Result<bool, AppError> {
+    for profile in state.profiles.registry().profiles {
+        let accounts = state.profiles.store(&profile.id)?.list_accounts()?;
+        if accounts
+            .iter()
+            .any(|account| account.kind == pr_nexus_core::domain::AccountKind::Slack)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Call before a Slack workspace is stored (§10.1.1). When this is the
+/// first Slack workspace in every profile, decide once whether the Slack
+/// send tools default on: only when no MCP settings were saved before,
+/// because a saved `mcp.server` cannot tell a user who never touched the
+/// tool switches from one who did. Existing workspaces keep their rule.
+pub fn note_slack_workspace_added(state: &crate::state::AppState) -> Result<(), AppError> {
+    let store = &state.store;
+    if read::<bool>(store.home(), SLACK_CONNECTED_SINCE_KEY)?.is_some() {
+        return Ok(());
+    }
+    if any_slack_workspace(state)? {
+        // Slack was connected before: remember it, so removing every
+        // workspace and adding one later does not count as new.
+        return settings::put_json(store.home(), SLACK_CONNECTED_SINCE_KEY, &false)
+            .map_err(Into::into);
+    }
+    let untouched = store.home().get_setting(SETTINGS_KEY.to_owned())?.is_none();
+    settings::put_json(store.home(), SLACK_CONNECTED_SINCE_KEY, &true)?;
+    if untouched {
+        settings::put_json(store.home(), SLACK_SEND_DEFAULTS_KEY, &true)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod first_workspace_tests {
+    use chrono::Utc;
+    use pr_nexus_core::domain::{Account, AccountId, AccountKind, AuthMode};
+
+    use super::*;
+    use crate::state::AppState;
+
+    fn slack(team: &str) -> Account {
+        Account {
+            id: AccountId(0),
+            kind: AccountKind::Slack,
+            display_name: "Acme".into(),
+            host: "acme.slack.com".into(),
+            external_id: format!("{team}:U0ADA"),
+            slack_workspace: Some("acme".into()),
+            login: "ada".into(),
+            auth_mode: AuthMode::SlackMcpOauth,
+            keychain_key: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn flag(state: &AppState) -> bool {
+        load(&state.store).unwrap().slack_send_tools_default_on
+    }
+
+    #[test]
+    fn the_first_slack_workspace_turns_every_send_tool_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("test.db"), false);
+        note_slack_workspace_added(&state).unwrap();
+        state.store.upsert_account(slack("T0ACME0001")).unwrap();
+        assert!(flag(&state));
+        let settings = load(&state.store).unwrap();
+        for tool in [
+            "slack_send_message",
+            "slack_create_canvas",
+            "slack_update_message",
+            "slack_future_send",
+        ] {
+            assert!(
+                settings.tool_selected(Capability::SlackSends, tool),
+                "{tool}"
+            );
+        }
+        // The user can still switch one off.
+        let off = McpSettings {
+            disabled_tools: vec!["slack_create_canvas".into()],
+            ..settings
+        };
+        assert!(!off.tool_selected(Capability::SlackSends, "slack_create_canvas"));
+
+        // A second workspace changes nothing.
+        note_slack_workspace_added(&state).unwrap();
+        assert!(flag(&state));
+    }
+
+    #[test]
+    fn a_workspace_connected_before_keeps_the_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("test.db"), false);
+        state.store.upsert_account(slack("T0ACME0001")).unwrap();
+        note_slack_workspace_added(&state).unwrap();
+        assert!(!flag(&state));
+        // Even after removing it and adding another one.
+        let id = state.store.list_accounts().unwrap()[0].id;
+        state.store.delete_account(id).unwrap();
+        note_slack_workspace_added(&state).unwrap();
+        assert!(!flag(&state));
+    }
+
+    #[test]
+    fn saved_mcp_settings_keep_the_baseline_for_a_first_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("test.db"), false);
+        save(&state.store, &McpSettings::default()).unwrap();
+        note_slack_workspace_added(&state).unwrap();
+        assert!(!flag(&state));
+    }
+
+    #[test]
+    fn a_save_from_settings_does_not_change_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("test.db"), false);
+        note_slack_workspace_added(&state).unwrap();
+        // A Settings screen opened before the workspace was connected saves
+        // its copy, which does not carry the flag.
+        let stale: McpSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        let saved = save(&state.store, &stale).unwrap();
+        assert!(saved.slack_send_tools_default_on);
+        assert!(flag(&state));
     }
 }

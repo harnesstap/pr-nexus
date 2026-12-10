@@ -78,10 +78,10 @@ The MCP server is off by default. To turn it on, open **Settings → MCP server*
 - write local data (notes, stars, projects);
 - read Slack in the workspaces you expose, including screenshots and other pictures shared there;
 - send Slack messages, including review requests for several PRs at once (`request_reviews`);
-- create Slack canvases (`slack_create_canvas`), for example a list of PRs waiting for review. This tool is off until you switch it on, and it needs the `canvases:write` scope, so sign in to the workspace again after updating.
-- edit a Slack message you posted (`slack_update_message`). This tool is off until you switch it on. Slack's MCP server can't edit messages, so PR Nexus calls Slack's `chat.update` directly with the same sign-in.
+- create Slack canvases (`slack_create_canvas`), for example a list of PRs waiting for review. It needs the `canvases:write` scope, so sign in to the workspace again after updating.
+- edit a Slack message you posted (`slack_update_message`). Slack's MCP server can't edit messages, so PR Nexus calls Slack's `chat.update` directly with the same sign-in.
 
-Slack messages and edits wait for your approval unless you allow specific channels. Canvases always wait for your approval unless you choose fully automatic sends. Every call is listed in the activity log on that screen. Its **Stats** tab shows how fast your own PRs get a first review and who you ask most (7, 30 or 90 days, per repo or org); agents can read the same numbers with `get_review_stats`. Tools act on the active profile unless the agent passes a `profile`.
+When you connect your first Slack workspace and have never saved MCP server settings, every Slack send tool is on, including canvases, edits and send tools added in later versions. You can switch any of them off afterwards. If you already used Slack with PR Nexus, your tool switches stay as they were. Slack messages and edits wait for your approval unless you allow specific channels. Canvases always wait for your approval unless you choose fully automatic sends. Every call is listed in the activity log on that screen. Its **Stats** tab shows how fast your own PRs get a first review and who you ask most (7, 30 or 90 days, per repo or org); agents can read the same numbers with `get_review_stats`. Tools act on the active profile unless the agent passes a `profile`.
 
 ## Privacy and security
 
