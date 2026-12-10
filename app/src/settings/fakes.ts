@@ -140,6 +140,7 @@ export const SAMPLE_MCP_TOOLS: McpToolInfo[] = [
     ["slack_read_file", "The text of one file shared in Slack."],
     ["slack_read_canvas", "One canvas as Markdown."],
     ["slack_read_list", "The items of one Slack list."],
+    ["slack_list_scheduled_messages", "The messages scheduled for later."],
   ]),
   ...sampleTools("slack_private_search", [
     ["slack_search_public_and_private", "Search messages, including private channels and DMs."],
@@ -147,6 +148,7 @@ export const SAMPLE_MCP_TOOLS: McpToolInfo[] = [
   ...sampleTools("slack_sends", [
     ["slack_send_message", "Send a message to a channel or a person."],
     ["slack_schedule_message", "Schedule a message for later."],
+    ["slack_delete_scheduled_message", "Cancel a message scheduled for later."],
     ["slack_send_message_draft", "Save a draft without sending it."],
     ["slack_add_reaction", "Add an emoji reaction to a message."],
     ["slack_get_proposal", "The state of a send this session asked for."],

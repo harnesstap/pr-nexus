@@ -279,6 +279,28 @@ impl McpControl {
                         );
                         (Outcome::Ok, None, format!(", edited a message in {label}"))
                     }
+                    Status::Sent if proposal.tool == sends::SCHEDULE_MESSAGE => {
+                        let label = super::audit::channel_label(
+                            proposal.channel_name.as_deref(),
+                            proposal.channel_id.as_deref().unwrap_or_default(),
+                        );
+                        (
+                            Outcome::Ok,
+                            None,
+                            format!(", scheduled a message in {label}"),
+                        )
+                    }
+                    Status::Sent if proposal.tool == sends::DELETE_SCHEDULED => {
+                        let label = super::audit::channel_label(
+                            proposal.channel_name.as_deref(),
+                            proposal.channel_id.as_deref().unwrap_or_default(),
+                        );
+                        (
+                            Outcome::Ok,
+                            None,
+                            format!(", cancelled a scheduled message in {label}"),
+                        )
+                    }
                     Status::Sent => {
                         let label = super::audit::channel_label(
                             proposal.channel_name.as_deref(),

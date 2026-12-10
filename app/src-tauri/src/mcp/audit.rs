@@ -303,6 +303,10 @@ pub fn summarize(tool: &str, arguments: &Map<String, Value>, result: Option<&Val
         "slack_read_list" => "read a Slack list".to_owned(),
         "slack_send_message" => message_summary(arguments, result),
         "slack_schedule_message" => slack_write_summary("a scheduled Slack message", result),
+        "slack_delete_scheduled_message" => {
+            slack_write_summary("a scheduled Slack message cancellation", result)
+        }
+        "slack_list_scheduled_messages" => "listed scheduled Slack messages".to_owned(),
         "slack_send_message_draft" => slack_write_summary("a Slack draft", result),
         "slack_add_reaction" => slack_write_summary("a Slack reaction", result),
         "slack_create_canvas" => slack_write_summary("a Slack canvas", result),

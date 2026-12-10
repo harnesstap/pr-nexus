@@ -98,8 +98,31 @@ pub fn reply(domain: &str, tool: &str, arguments: &JsonObject) -> Result<String,
         "slack_send_message" => json!({
             "result": format!("Message sent to <#{c}>. Message TS: 1761200000.000500\nPermalink: https://{d}.slack.com/archives/{c}/p1761200000000500\n", c = arguments.get("channel_id").and_then(|c| c.as_str()).unwrap_or_default()),
         }),
+        // Answered by `chat.scheduleMessage`, `chat.deleteScheduledMessage` and
+        // `chat.scheduledMessages.list` in the app; the same words here.
         "slack_schedule_message" => json!({
-            "result": format!("Message scheduled in <#{c}>. Scheduled message ID: Q0{u}0001\n", c = arguments.get("channel_id").and_then(|c| c.as_str()).unwrap_or_default(), u = up(d)),
+            "result": super::scheduled::scheduled_sentence(
+                arguments.get("channel_id").and_then(|c| c.as_str()).unwrap_or_default(),
+                &format!("Q0{}0001", up(d)),
+                arguments.get("post_at").and_then(|t| t.as_i64()).unwrap_or_default(),
+            ),
+        }),
+        "slack_delete_scheduled_message" => json!({
+            "result": super::scheduled::cancelled_sentence(
+                arguments.get("channel_id").and_then(|c| c.as_str()).unwrap_or_default(),
+                arguments.get("scheduled_message_id").and_then(|t| t.as_str()).unwrap_or_default(),
+            ),
+        }),
+        "slack_list_scheduled_messages" => json!({
+            "ok": true,
+            "scheduled_messages": [{
+                "scheduled_message_id": format!("Q0{}0001", up(d)),
+                "channel_id": arguments.get("channel_id").and_then(|c| c.as_str()).unwrap_or("C0ACME0001"),
+                "post_at": 1_900_000_000,
+                "date_created": 1_899_990_000,
+                "text": "Standup notes are in the thread.",
+            }],
+            "next_cursor": "",
         }),
         "slack_send_message_draft" => json!({
             "channel_link": format!("https://app.slack.com/client/T0{u}01/{c}", c = arguments.get("channel_id").and_then(|c| c.as_str()).unwrap_or_default(), u = up(d)),

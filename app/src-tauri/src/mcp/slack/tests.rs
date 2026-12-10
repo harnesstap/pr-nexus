@@ -753,6 +753,13 @@ fn every_write_needs_one_named_workspace_that_owns_the_channel() {
     assert!(writes(&calls).is_empty());
 }
 
+/// A time ahead that stays the same during a test: whole hours from now.
+fn soon() -> i64 {
+    static AT: std::sync::LazyLock<i64> =
+        std::sync::LazyLock::new(|| (Utc::now().timestamp() / 3600 + 48) * 3600);
+    *AT
+}
+
 #[test]
 fn a_listed_channel_sends_at_once_with_slacks_arguments() {
     let (env, calls) = sending(&[ACME_CHANNEL], false);
@@ -760,7 +767,7 @@ fn a_listed_channel_sends_at_once_with_slacks_arguments() {
         ("slack_send_message", json!({ "message": "Done" })),
         (
             "slack_schedule_message",
-            json!({ "message": "Later", "post_at": 1_800_000_000 }),
+            json!({ "message": "Later", "post_at": soon() }),
         ),
         ("slack_send_message_draft", json!({ "message": "Draft" })),
         (
@@ -786,7 +793,7 @@ fn a_listed_channel_sends_at_once_with_slacks_arguments() {
             "slack_add_reaction"
         ]
     );
-    assert_eq!(made[1].2["post_at"], 1_800_000_000);
+    assert_eq!(made[1].2["post_at"], soon());
     assert_eq!(made[3].2["emoji"], "eyes");
     assert!(
         made.iter()
@@ -1861,7 +1868,7 @@ impl Upstream for EditRefused {
     fn granted_scopes(&self, _state: &AppState, _account: &Account) -> Option<Vec<String>> {
         None
     }
-    fn editor(&self, _state: &AppState, _ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+    fn web_api(&self, _state: &AppState, _ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
         Ok(Arc::new(EditRefusedCaller(self.0)))
     }
 }
@@ -1950,4 +1957,299 @@ fn editing_messages_defaults_on() {
         super::sends::send_scope("slack_update_message"),
         Some("chat:write")
     );
+}
+
+fn schedule() -> Value {
+    json!({
+        "workspace": "acme",
+        "channel_id": ACME_CHANNEL,
+        "text": "Standup moves to 10:00",
+        "post_at": soon(),
+    })
+}
+
+fn cancel() -> Value {
+    json!({
+        "workspace": "acme",
+        "channel_id": ACME_CHANNEL,
+        "scheduled_message_id": "Q0ACME0001",
+    })
+}
+
+#[test]
+fn scheduling_waits_for_approval_then_goes_to_the_web_api_once() {
+    let (env, calls) = sending(&[], false);
+    let out = call(&env, "slack_schedule_message", schedule()).unwrap();
+    assert_eq!(out["status"], "pending", "{out}");
+    assert!(writes(&calls).is_empty());
+    let id = out["proposal_id"].as_u64().unwrap();
+    let approved = super::sends::decide(&env.state, id, true).unwrap();
+    assert_eq!(
+        approved.status,
+        super::sends::Status::Sent,
+        "{:?}",
+        approved.error
+    );
+    let made = writes(&calls);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].1, "slack_schedule_message");
+    assert_eq!(made[0].2["channel_id"], "C0ACME0001");
+    assert_eq!(made[0].2["message"], "Standup moves to 10:00");
+    assert_eq!(made[0].2["post_at"], soon());
+    assert!(!made[0].2.contains_key("workspace"));
+    let reply = approved.result.as_ref().unwrap().to_string();
+    assert!(
+        reply.contains("Scheduled message ID: Q0ACME0001"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn the_time_may_be_unix_seconds_a_numeric_string_or_iso_with_a_zone() {
+    let (env, calls) = sending(&[ACME_CHANNEL], false);
+    let at = soon();
+    let iso = chrono::DateTime::from_timestamp(at, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    for post_at in [json!(at), json!(at.to_string()), json!(iso)] {
+        let mut args = schedule();
+        args["post_at"] = post_at.clone();
+        let out = call(&env, "slack_schedule_message", args).unwrap();
+        assert_eq!(out["status"], "sent", "{post_at}: {out}");
+    }
+    let made = writes(&calls);
+    assert_eq!(made.len(), 3);
+    assert!(made.iter().all(|(_, _, a)| a["post_at"] == at));
+}
+
+#[test]
+fn a_bad_schedule_never_reaches_slack() {
+    let (env, calls) = sending(&[ACME_CHANNEL], false);
+    let now = Utc::now().timestamp();
+    for (field, value, words) in [
+        ("post_at", json!(now - 60), "future"),
+        ("post_at", json!(now + 130 * 86_400), "120 days"),
+        ("post_at", json!("2027-01-15T09:00:00"), "time zone"),
+        ("post_at", json!("next week"), "ISO 8601"),
+        ("text", json!("  "), "empty"),
+        ("text", json!("x".repeat(12_001)), "12000"),
+        ("thread_ts", json!("yesterday"), "thread_ts"),
+        ("channel_id", json!(LABS_CHANNEL), "belongs to workspace"),
+        ("workspace", json!("all"), "workspace"),
+    ] {
+        let mut args = schedule();
+        args[field] = value;
+        let err = call(&env, "slack_schedule_message", args).unwrap_err();
+        assert_eq!(err.kind, "validation", "{field}: {}", err.message);
+        assert!(err.message.contains(words), "{field}: {}", err.message);
+    }
+    let mut broadcast = schedule();
+    broadcast["reply_broadcast"] = json!(true);
+    let err = call(&env, "slack_schedule_message", broadcast).unwrap_err();
+    assert!(err.message.contains("thread_ts"), "{}", err.message);
+    assert!(writes(&calls).is_empty());
+    assert!(super::sends::list(&env.state).is_empty());
+}
+
+#[test]
+fn a_scheduled_reply_names_its_thread() {
+    let (env, calls) = sending(&[ACME_CHANNEL], false);
+    let mut args = schedule();
+    args["thread_ts"] = json!("1700000000.000100");
+    args["reply_broadcast"] = json!(true);
+    call(&env, "slack_schedule_message", args).unwrap();
+    let made = writes(&calls);
+    assert_eq!(made[0].2["thread_ts"], "1700000000.000100");
+    assert_eq!(made[0].2["reply_broadcast"], true);
+}
+
+#[test]
+fn a_schedule_is_confirmed_in_the_agent_with_the_time() {
+    let (env, calls) = sending(&[], false);
+    let ask = asking(Answer::Accept);
+    let out = super::session::with(
+        Caller {
+            session: Some("s1".into()),
+            client: Some("acme-agent".into()),
+            ask: Some(ask.clone() as Arc<dyn Ask>),
+        },
+        || call(&env, "slack_schedule_message", schedule()),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    let shown = ask.shown.lock().unwrap();
+    assert!(
+        shown[0].starts_with("Schedule this Slack message as you?"),
+        "{}",
+        shown[0]
+    );
+    assert!(shown[0].contains("At: "), "{}", shown[0]);
+    assert!(shown[0].contains("Standup moves to 10:00"), "{}", shown[0]);
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn cancelling_waits_for_approval_and_checks_the_id() {
+    let (env, calls) = sending(&[], false);
+    for bad in ["", "C0ACME0001", "q0acme0001", "Q0 ACME", "Q0ACME0001/../x"] {
+        let mut args = cancel();
+        args["scheduled_message_id"] = json!(bad);
+        let err = call(&env, "slack_delete_scheduled_message", args).unwrap_err();
+        assert_eq!(err.kind, "validation", "{bad}: {}", err.message);
+    }
+    let mut extra = cancel();
+    extra["post_at"] = json!(soon());
+    assert!(call(&env, "slack_delete_scheduled_message", extra).is_err());
+    assert!(writes(&calls).is_empty());
+
+    let out = call(&env, "slack_delete_scheduled_message", cancel()).unwrap();
+    assert_eq!(out["status"], "pending", "{out}");
+    assert!(writes(&calls).is_empty());
+    let id = out["proposal_id"].as_u64().unwrap();
+    super::sends::decide(&env.state, id, true).unwrap();
+    let made = writes(&calls);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].1, "slack_delete_scheduled_message");
+    assert_eq!(made[0].2["scheduled_message_id"], "Q0ACME0001");
+    assert_eq!(made[0].2["channel_id"], "C0ACME0001");
+}
+
+#[test]
+fn a_cancel_is_confirmed_in_the_agent_with_the_id() {
+    let (env, calls) = sending(&[], false);
+    let ask = asking(Answer::Accept);
+    let out = super::session::with(
+        Caller {
+            session: Some("s1".into()),
+            client: Some("acme-agent".into()),
+            ask: Some(ask.clone() as Arc<dyn Ask>),
+        },
+        || call(&env, "slack_delete_scheduled_message", cancel()),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    let shown = ask.shown.lock().unwrap();
+    assert!(
+        shown[0].starts_with("Cancel this scheduled Slack message as you?"),
+        "{}",
+        shown[0]
+    );
+    assert!(
+        shown[0].contains("Scheduled message ID: Q0ACME0001"),
+        "{}",
+        shown[0]
+    );
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn listing_scheduled_messages_qualifies_channels_and_adds_the_iso_time() {
+    let (env, calls) = sending(&[], false);
+    let out = call(
+        &env,
+        "slack_list_scheduled_messages",
+        json!({ "workspace": "acme", "channel_id": ACME_CHANNEL, "limit": 5 }),
+    )
+    .unwrap();
+    let row = &out["scheduled_messages"][0];
+    assert_eq!(row["scheduled_message_id"], "Q0ACME0001");
+    assert_eq!(row["channel_id"], "T0ACME0001/C0ACME0001");
+    assert_eq!(row["post_at"], 1_900_000_000);
+    assert_eq!(row["post_at_iso"], "2030-03-17T17:46:40Z");
+    assert_eq!(out["workspace"]["qualifier"], "T0ACME0001");
+    // The channel and the page size reach Slack as Slack's own names.
+    let (_, tool, args) = calls.lock().unwrap().last().unwrap().clone();
+    assert_eq!(tool, "slack_list_scheduled_messages");
+    assert_eq!(args["channel_id"], "C0ACME0001");
+    assert_eq!(args["limit"], 5);
+    // A read: nothing was proposed.
+    assert!(super::sends::list(&env.state).is_empty());
+}
+
+#[test]
+fn listing_needs_one_workspace_and_a_sane_page() {
+    let (env, _calls) = sending(&[], false);
+    for (field, value) in [
+        ("workspace", json!("all")),
+        ("limit", json!(0)),
+        ("limit", json!(101)),
+        ("channel_id", json!(LABS_CHANNEL)),
+    ] {
+        let mut args = json!({ "workspace": "acme" });
+        args[field] = value;
+        let err = call(&env, "slack_list_scheduled_messages", args).unwrap_err();
+        assert_eq!(err.kind, "validation", "{field}: {}", err.message);
+    }
+}
+
+#[test]
+fn the_scheduled_message_tools_are_on_by_default_with_the_right_scope() {
+    use crate::mcp::Capability;
+    let saved = config::McpSettings::default();
+    for tool in ["slack_schedule_message", "slack_delete_scheduled_message"] {
+        assert!(saved.tool_selected(Capability::SlackSends, tool), "{tool}");
+        assert_eq!(super::sends::send_scope(tool), Some("chat:write"), "{tool}");
+    }
+    let listed = super::slack_tools();
+    let read = listed
+        .iter()
+        .find(|spec| spec.name == "slack_list_scheduled_messages")
+        .expect("list tool");
+    assert_eq!(read.capability, crate::mcp::Capability::SlackReads);
+    assert_eq!(
+        super::sends::send_scope("slack_list_scheduled_messages"),
+        None
+    );
+}
+
+#[test]
+fn scheduling_errors_say_what_to_do() {
+    use pr_nexus_providers::slack_mcp::chat_schedule::map_error;
+    type Case = (fn() -> ProviderError, &'static str, &'static str);
+    let cases: [Case; 4] = [
+        (
+            || map_error("chat.scheduleMessage", "missing_scope", None),
+            "forbidden",
+            "`chat:write`",
+        ),
+        (
+            || map_error("chat.scheduleMessage", "time_in_past", None),
+            "api",
+            "new time",
+        ),
+        (
+            || {
+                map_error(
+                    "chat.deleteScheduledMessage",
+                    "invalid_scheduled_message_id",
+                    None,
+                )
+            },
+            "api",
+            "60 seconds",
+        ),
+        (
+            || map_error("chat.scheduleMessage", "ratelimited", Some(9)),
+            "rate_limited",
+            "Slack rate limit",
+        ),
+    ];
+    for (error, kind, words) in cases {
+        let env = env(&[ACME, GRID_TEAM], Arc::new(EditRefused(error)));
+        let mut settings = config::load(&env.state.store).unwrap();
+        settings.slack_sends = true;
+        settings.slack_send_mode = SlackSendMode::Automatic;
+        config::save(&env.state.store, &settings).unwrap();
+        let (tool, args) = if words == "60 seconds" {
+            ("slack_delete_scheduled_message", cancel())
+        } else {
+            ("slack_schedule_message", schedule())
+        };
+        let err = call(&env, tool, args).unwrap_err();
+        assert_eq!(err.kind, kind, "{}", err.message);
+        assert!(err.message.contains(words), "{kind}: {}", err.message);
+        if kind == "forbidden" {
+            assert!(err.message.contains("Sign in again"), "{}", err.message);
+        }
+    }
 }

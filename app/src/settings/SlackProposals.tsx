@@ -18,6 +18,7 @@ const button = "rounded border border-slate-700 px-2.5 py-1 text-xs hover:bg-sla
 const VERB: Record<string, string> = {
   slack_send_message: "Send",
   slack_schedule_message: "Schedule",
+  slack_delete_scheduled_message: "Cancel scheduled",
   slack_send_message_draft: "Draft",
   slack_add_reaction: "React",
   request_reviews: "Request review",
@@ -62,6 +63,9 @@ function body(p: SlackProposal): string {
   const args = p.arguments;
   if (typeof args.message === "string") {
     return args.message;
+  }
+  if (typeof args.scheduled_message_id === "string") {
+    return `Scheduled message ${args.scheduled_message_id}`;
   }
   if (typeof args.title === "string" && typeof args.content === "string") {
     return `${args.title}\n\n${args.content}`;
