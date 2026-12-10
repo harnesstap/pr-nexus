@@ -161,7 +161,10 @@ pub fn send_tools() -> Vec<ToolSpec> {
             "slack_send_message_draft",
             "Draft a Slack message",
             leak(format!(
-                "Save a draft in the user's Slack \"Drafts & Sent\" for a channel, without sending it.{AFTER}"
+                "Save a draft in the user's Slack \"Drafts & Sent\" for a channel, without sending it. \
+                    Slack keeps one draft per channel, and PR Nexus cannot delete or replace one: \
+                    if the channel already has a draft, the call fails with `draft_exists`, and the \
+                    user has to delete or send that draft in Slack's Drafts & Sent.{AFTER}"
             )),
             schema_for_type::<DraftArgs>,
             |state, args| propose::<DraftArgs>(state, args, "slack_send_message_draft"),
@@ -781,6 +784,27 @@ pub(super) fn send_scope(tool: &str) -> Option<&'static str> {
     }
 }
 
+/// What an agent is told when Slack refuses a draft because the channel
+/// already has one. Slack exposes no public way to delete a draft (§10.1.3).
+const DRAFT_EXISTS: &str = "A draft already exists in this channel. Delete or send it from Drafts & Sent in Slack; PR Nexus cannot delete drafts.";
+
+/// Whether Slack's (lower-cased) reply says the channel already has a draft:
+/// `draft_already_exists`, `attached_draft_exists`, or a sentence that says
+/// a draft already exists.
+fn draft_exists(lower: &str) -> bool {
+    let tokens = || {
+        lower
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|token| !token.is_empty())
+    };
+    tokens().any(|token| {
+        matches!(
+            token,
+            "draft_already_exists" | "attached_draft_exists" | "draft_exists"
+        )
+    }) || (lower.contains("draft") && lower.contains("already exist"))
+}
+
 /// Slack's error for `tool`, with what to do about it when PR Nexus knows.
 /// Slack's own text stays first.
 fn explain(tool: &str, mut err: AppError) -> AppError {
@@ -801,6 +825,9 @@ fn explain(tool: &str, mut err: AppError) -> AppError {
                  MCP server."
             )
         });
+    if tool == "slack_send_message_draft" && draft_exists(&lower) {
+        return AppError::new("draft_exists", DRAFT_EXISTS);
+    }
     let hint = if scope_hint.is_some() {
         scope_hint
     } else if tool == CREATE_CANVAS

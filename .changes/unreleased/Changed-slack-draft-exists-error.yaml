@@ -1,0 +1,3 @@
+kind: Changed
+body: "When Slack refuses a draft because the channel already has one, the agent now gets a clear error (draft_exists): \"A draft already exists in this channel. Delete or send it from Drafts & Sent in Slack; PR Nexus cannot delete drafts.\" The tool description says so too. Slack offers no public way to delete a draft."
+time: 2026-12-10T08:50:00Z

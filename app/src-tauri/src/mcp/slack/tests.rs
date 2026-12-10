@@ -1491,6 +1491,79 @@ fn canvas_errors_say_what_to_do() {
     }
 }
 
+/// Fixtures, but Slack refuses `slack_send_message_draft` with `text`.
+struct DraftRefused(&'static str);
+
+impl Upstream for DraftRefused {
+    fn caller(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        Ok(Arc::new(CanvasRefusedCaller(
+            Fixtures.caller(state, ws)?,
+            self.0,
+            "slack_send_message_draft",
+        )))
+    }
+    fn enterprise(&self, state: &AppState, account: &Account) -> Option<String> {
+        Fixtures.enterprise(state, account)
+    }
+    fn granted_scopes(&self, _state: &AppState, _account: &Account) -> Option<Vec<String>> {
+        None
+    }
+}
+
+#[test]
+fn a_draft_in_a_channel_that_has_one_says_what_the_user_can_do() {
+    for text in [
+        "draft_already_exists",
+        "Error: attached_draft_exists",
+        "A draft already exists for this channel",
+    ] {
+        let env = env(&[ACME, GRID_TEAM], Arc::new(DraftRefused(text)));
+        let mut settings = config::load(&env.state.store).unwrap();
+        settings.slack_sends = true;
+        settings.slack_send_mode = SlackSendMode::Automatic;
+        config::save(&env.state.store, &settings).unwrap();
+        let err = call(
+            &env,
+            "slack_send_message_draft",
+            json!({ "workspace": "acme", "channel_id": ACME_CHANNEL, "message": "Draft" }),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, "draft_exists", "{text}");
+        assert_eq!(
+            err.message,
+            "A draft already exists in this channel. Delete or send it from Drafts & Sent in Slack; PR Nexus cannot delete drafts."
+        );
+        let listed = super::sends::list(&env.state);
+        assert_eq!(listed[0].status, super::sends::Status::Failed);
+        assert_eq!(
+            listed[0].error.as_ref().unwrap()["kind"],
+            "draft_exists",
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn another_draft_error_keeps_slacks_words() {
+    // Another failure of the draft tool is not rewritten.
+    let env_a = env(
+        &[ACME, GRID_TEAM],
+        Arc::new(DraftRefused("channel_not_found")),
+    );
+    let mut settings = config::load(&env_a.state.store).unwrap();
+    settings.slack_sends = true;
+    settings.slack_send_mode = SlackSendMode::Automatic;
+    config::save(&env_a.state.store, &settings).unwrap();
+    let err = call(
+        &env_a,
+        "slack_send_message_draft",
+        json!({ "workspace": "acme", "channel_id": ACME_CHANNEL, "message": "Draft" }),
+    )
+    .unwrap_err();
+    assert_ne!(err.kind, "draft_exists");
+    assert!(err.message.contains("channel_not_found"), "{}", err.message);
+}
+
 #[test]
 fn a_canvas_is_confirmed_in_the_agent_with_its_title_and_content() {
     let (env, calls) = sending(&[], false);
