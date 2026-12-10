@@ -504,6 +504,13 @@ pub fn note_slack_workspace_added(state: &crate::state::AppState) -> Result<(), 
     settings::put_json(store.home(), SLACK_CONNECTED_SINCE_KEY, &true)?;
     if untouched {
         settings::put_json(store.home(), SLACK_SEND_DEFAULTS_KEY, &true)?;
+        // The "Slack sends" category too, so those tools can be used. The
+        // approval, elicitation and auto-send rules are untouched.
+        let settings = McpSettings {
+            slack_sends: true,
+            ..McpSettings::default()
+        };
+        settings::put_json(store.home(), SETTINGS_KEY, &settings)?;
     }
     Ok(())
 }
@@ -543,6 +550,9 @@ mod first_workspace_tests {
         state.store.upsert_account(slack("T0ACME0001")).unwrap();
         assert!(flag(&state));
         let settings = load(&state.store).unwrap();
+        assert!(settings.slack_sends, "the Slack sends category is on too");
+        assert_eq!(settings.slack_send_mode, SlackSendMode::Allowlist);
+        assert!(settings.slack_auto_send_channels.is_empty());
         for tool in [
             "slack_send_message",
             "slack_create_canvas",
@@ -554,12 +564,18 @@ mod first_workspace_tests {
                 "{tool}"
             );
         }
-        // The user can still switch one off.
+        // The user can still switch one tool or the category off, and that
+        // choice is kept.
         let off = McpSettings {
+            slack_sends: false,
             disabled_tools: vec!["slack_create_canvas".into()],
             ..settings
         };
+        let off = save(&state.store, &off).unwrap();
+        assert!(!off.slack_sends);
         assert!(!off.tool_selected(Capability::SlackSends, "slack_create_canvas"));
+        note_slack_workspace_added(&state).unwrap();
+        assert!(!load(&state.store).unwrap().slack_sends);
 
         // A second workspace changes nothing.
         note_slack_workspace_added(&state).unwrap();
@@ -573,6 +589,7 @@ mod first_workspace_tests {
         state.store.upsert_account(slack("T0ACME0001")).unwrap();
         note_slack_workspace_added(&state).unwrap();
         assert!(!flag(&state));
+        assert!(!load(&state.store).unwrap().slack_sends);
         // Even after removing it and adding another one.
         let id = state.store.list_accounts().unwrap()[0].id;
         state.store.delete_account(id).unwrap();
@@ -587,6 +604,7 @@ mod first_workspace_tests {
         save(&state.store, &McpSettings::default()).unwrap();
         note_slack_workspace_added(&state).unwrap();
         assert!(!flag(&state));
+        assert!(!load(&state.store).unwrap().slack_sends);
     }
 
     #[test]

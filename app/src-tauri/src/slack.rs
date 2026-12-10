@@ -1438,8 +1438,8 @@ pub(crate) fn slack_error(err: CoreError) -> AppError {
 }
 
 /// Before a Slack workspace is stored: the first Slack workspace of an
-/// install that never saved MCP settings makes every Slack send tool
-/// default on (§10.1.1). Best effort: a failure here never fails the
+/// install that never saved MCP settings turns the "Slack sends"
+/// category and every Slack send tool on (§10.1.1). Best effort: a failure here never fails the
 /// sign-in, and the send tools keep their baseline defaults.
 fn note_slack_added(state: &AppState, agents: Option<&crate::mcp::control::McpControl>) {
     if let Err(err) = crate::mcp::config::note_slack_workspace_added(state) {
