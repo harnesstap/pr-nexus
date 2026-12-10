@@ -142,3 +142,69 @@ test("Settings → GitHub offers Reconnect GitHub, which reruns setup", () => {
   fireEvent.click(screen.getByRole("button", { name: "Reconnect GitHub" }));
   expect(reconnects).toBe(1);
 });
+
+test("Disconnect GitHub asks first, then removes the account and reopens setup", async () => {
+  let disconnects = 0;
+  let reopened = 0;
+  render(
+    <AccountsSettings
+      api={{ disconnectGithub: () => Promise.resolve(void (disconnects += 1)) } as unknown as Api}
+      boot={{ ...boot, github_connected: true, github_login: "ada" }}
+      section="github"
+      onOrgsSaved={() => Promise.resolve()}
+      onMentionsChange={() => undefined}
+      onReconnectGithub={() => undefined}
+      onGithubDisconnected={() => Promise.resolve(void (reopened += 1))}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect GitHub" }));
+  expect(disconnects).toBe(0);
+  expect(screen.getByRole("alertdialog", { name: "Disconnect ada?" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+  await waitFor(() => expect(reopened).toBe(1));
+  expect(disconnects).toBe(1);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+function githubSection(api: Partial<Api>, overrides: Partial<Bootstrap> = {}, onGithubDisconnected = () => Promise.resolve()) {
+  return render(
+    <AccountsSettings
+      api={api as unknown as Api}
+      boot={{ ...boot, github_connected: true, github_login: "ada", ...overrides }}
+      section="github"
+      onOrgsSaved={() => Promise.resolve()}
+      onMentionsChange={() => undefined}
+      onReconnectGithub={() => undefined}
+      onGithubDisconnected={onGithubDisconnected}
+    />,
+  );
+}
+
+test("Cancelling the Disconnect GitHub confirmation removes nothing", () => {
+  let disconnects = 0;
+  githubSection({ disconnectGithub: () => Promise.resolve(void (disconnects += 1)) });
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect GitHub" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(disconnects).toBe(0);
+  expect(screen.getByRole("button", { name: "Disconnect GitHub" })).toBeTruthy();
+});
+
+test("A failed Disconnect GitHub shows the error and keeps the confirmation", async () => {
+  let reopened = 0;
+  githubSection(
+    { disconnectGithub: () => Promise.reject({ kind: "keychain", message: "The keychain is locked" }) },
+    {},
+    () => Promise.resolve(void (reopened += 1)),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect GitHub" }));
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The keychain is locked"));
+  expect(reopened).toBe(0);
+  expect(screen.getByRole("alertdialog", { name: "Disconnect ada?" })).toBeTruthy();
+});
+
+test("Disconnect GitHub is not offered when no GitHub account is connected", () => {
+  githubSection({ disconnectGithub: () => Promise.resolve() }, { github_connected: false, github_login: null });
+  expect(screen.queryByRole("button", { name: "Disconnect GitHub" })).toBeNull();
+});

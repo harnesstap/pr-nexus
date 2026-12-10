@@ -1225,6 +1225,8 @@ export interface Api {
   saveProviders(vcs: string, chat: string): Promise<void>;
   saveOnboarding(state: OnboardingState): Promise<void>;
   connectGithub(mode: "gh_cli" | "pat" | "gh_user", pat?: string, login?: string): Promise<GithubSession>;
+  /** Removes this profile's GitHub accounts, their tokens and cached pull requests. */
+  disconnectGithub(): Promise<void>;
   /** Profiles; absent in fakes that do not show them. */
   listProfiles?(): Promise<ProfileDto[]>;
   /** Makes `id` active; cancels the running sync. Resolves to the new list. */
@@ -1467,6 +1469,7 @@ export const tauriApi: Api = {
   saveProviders: (vcs, chat) => invoke("save_providers", { vcs, chat }),
   saveOnboarding: (state) => invoke("save_onboarding", { patch: state }),
   connectGithub: (mode, pat, login) => invoke("connect_github", { mode, pat, login }),
+  disconnectGithub: () => invoke("disconnect_github"),
   listProfiles: () => invoke("list_profiles"),
   switchProfile: (id) => invoke("switch_profile", { id }),
   profileReuseOptions: (id) => invoke("profile_reuse_options", { id }),

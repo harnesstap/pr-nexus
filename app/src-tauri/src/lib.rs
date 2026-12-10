@@ -131,6 +131,7 @@ pub fn run() {
             commands::save_providers,
             commands::save_onboarding,
             commands::connect_github,
+            commands::disconnect_github,
             commands::start_device_flow,
             commands::poll_device_flow,
             commands::save_orgs,

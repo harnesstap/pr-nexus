@@ -620,6 +620,7 @@ const api: Api = {
   saveProviders: () => Promise.resolve(),
   saveOnboarding: () => Promise.resolve(),
   connectGithub: () => Promise.resolve({ login: "ada", organizations: ["acme"], organizations_needing_sso: [] }),
+  disconnectGithub: () => Promise.resolve(),
   startDevice: () => Promise.reject(new Error("preview")),
   pollDevice: () => Promise.reject(new Error("preview")),
   saveOrgs: () => Promise.resolve(),

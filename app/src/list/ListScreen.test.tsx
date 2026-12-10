@@ -42,6 +42,7 @@ function api(projects: ProjectDto[], rows: SearchRow[] = []): Api {
     saveProviders: () => Promise.resolve(),
     saveOnboarding: () => Promise.resolve(),
     connectGithub: () => Promise.reject(new Error("unused")),
+    disconnectGithub: () => Promise.resolve(),
     startDevice: () => Promise.reject(new Error("unused")),
     pollDevice: () => Promise.reject(new Error("unused")),
     saveOrgs: () => Promise.resolve(),

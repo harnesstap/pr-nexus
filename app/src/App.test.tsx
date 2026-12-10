@@ -56,6 +56,7 @@ function api(): Api {
     saveProviders: () => Promise.resolve(),
     saveOnboarding: () => Promise.resolve(),
     connectGithub: () => Promise.resolve({ login: "ada", organizations: ["acme"], organizations_needing_sso: [] }),
+    disconnectGithub: () => Promise.resolve(),
     startDevice: () => Promise.reject(new Error("unused")),
     pollDevice: () => Promise.reject(new Error("unused")),
     saveOrgs: () => Promise.resolve(),
