@@ -1057,8 +1057,8 @@ export interface McpSettings {
   /** Tool names switched off. Empty: every tool that defaults on stays on. */
   disabled_tools: string[];
   /**
-   * Slack send tools that default off and the user has switched on.
-   * Empty by default. Other capabilities ignore this list.
+   * Kept for settings saved before every Slack send tool defaulted on. It no
+   * longer changes anything: a tool is off only when in `disabled_tools`.
    */
   enabled_slack_send_tools: string[];
 }
@@ -1073,9 +1073,9 @@ export interface McpToolInfo {
   description: string;
   category: McpCapability;
   /**
-   * False for a Slack send tool added after per-tool switches shipped,
-   * unless the first Slack workspace was connected before any MCP settings
-   * were saved; then every send tool defaults on.
+   * True for every tool, Slack send tools included: a tool added in a later
+   * release is on for existing installs too, and is off only when the user
+   * switches it off (`disabled_tools`).
    */
   defaults_on: boolean;
 }

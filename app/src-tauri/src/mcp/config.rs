@@ -94,10 +94,11 @@ pub struct McpSettings {
     /// settings saved before per-tool switches, so a tool that defaults on
     /// stays on. Turning a capability off does not change this list.
     pub disabled_tools: Vec<String>,
-    /// Slack send tools that default off (anything outside
-    /// [`SLACK_SEND_BASELINE`]) which the user has switched on. Empty by
-    /// default. Other capabilities ignore it: a new tool there defaults on
-    /// and is turned off only through [`McpSettings::disabled_tools`].
+    /// Kept for compatibility with settings saved before every Slack send
+    /// tool defaulted on: it named the send tools outside
+    /// [`SLACK_SEND_BASELINE`] the user had switched on. Every send tool
+    /// now defaults on, so this list no longer changes anything; a tool is
+    /// off only when named in [`McpSettings::disabled_tools`].
     pub enabled_slack_send_tools: Vec<String>,
     /// Every Slack send tool defaults on, tools added in later releases
     /// included; one is off only when named in
@@ -109,12 +110,10 @@ pub struct McpSettings {
     pub slack_send_tools_default_on: bool,
 }
 
-/// Slack send tools that existed when per-tool switches shipped. For
-/// settings that are not [`McpSettings::slack_send_tools_default_on`], a
-/// send tool that is not listed here defaults off, because a send acts as
-/// the user. Do not add a newly introduced send tool: leave it out so those
-/// settings keep it off until the user turns it on. Settings marked
-/// `slack_send_tools_default_on` default every send tool on.
+/// Slack send tools that existed when per-tool switches shipped. Kept so
+/// the saved format and its documentation stay readable; it no longer
+/// decides a default, because every Slack send tool defaults on, tools
+/// added in later releases included (§9, §10.1.3).
 pub const SLACK_SEND_BASELINE: &[&str] = &[
     "request_reviews",
     "slack_add_reaction",
@@ -123,16 +122,6 @@ pub const SLACK_SEND_BASELINE: &[&str] = &[
     "slack_send_message",
     "slack_send_message_draft",
 ];
-
-/// Whether `name` is on until the user switches it off. Slack send tools
-/// outside [`SLACK_SEND_BASELINE`] are off until named in
-/// [`McpSettings::enabled_slack_send_tools`], unless `all_send_tools_on`
-/// ([`McpSettings::slack_send_tools_default_on`]).
-pub fn tool_defaults_on(capability: Capability, name: &str, all_send_tools_on: bool) -> bool {
-    !matches!(capability, Capability::SlackSends)
-        || all_send_tools_on
-        || SLACK_SEND_BASELINE.binary_search(&name).is_ok()
-}
 
 impl Default for McpSettings {
     fn default() -> Self {
@@ -174,15 +163,8 @@ impl McpSettings {
 
     /// The per-tool switch, ignoring the capability master. A capability
     /// that is off leaves this as the user set it.
-    pub fn tool_selected(&self, capability: Capability, name: &str) -> bool {
-        if self.disabled_tools.iter().any(|tool| tool == name) {
-            return false;
-        }
-        tool_defaults_on(capability, name, self.slack_send_tools_default_on)
-            || self
-                .enabled_slack_send_tools
-                .iter()
-                .any(|tool| tool == name)
+    pub fn tool_selected(&self, _capability: Capability, name: &str) -> bool {
+        !self.disabled_tools.iter().any(|tool| tool == name)
     }
 
     /// Listed and callable: the capability is on and the tool is selected.
@@ -382,41 +364,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn older_saves_leave_tools_on_and_new_slack_sends_default_off() {
-        let saved: McpSettings = serde_json::from_str(
+    /// An upgrader who had every Slack send tool on, with settings saved
+    /// before `slack_create_canvas` and `slack_update_message` existed.
+    fn upgrader() -> McpSettings {
+        serde_json::from_str::<McpSettings>(
             r#"{"enabled":true,"reads":true,"slack_reads":true,"slack_sends":true}"#,
         )
-        .unwrap();
-        let saved = saved.normalized();
+        .unwrap()
+        .normalized()
+    }
+
+    #[test]
+    fn an_upgrader_with_every_send_tool_on_gets_the_new_send_tools_on() {
+        let saved = upgrader();
         assert!(saved.disabled_tools.is_empty());
         assert!(saved.enabled_slack_send_tools.is_empty());
-        assert!(saved.allows_tool(Capability::Reads, "list_projects"));
-        assert!(saved.allows_tool(Capability::SlackSends, "slack_send_message"));
-        assert!(!saved.tool_selected(Capability::SlackSends, "slack_future_send"));
-        assert!(!saved.allows_tool(Capability::SlackSends, "slack_future_send"));
-        assert!(saved.tool_selected(Capability::Reads, "list_projects"));
-
-        let picked = McpSettings {
-            enabled: true,
-            slack_reads: true,
-            slack_sends: true,
-            enabled_slack_send_tools: vec!["slack_future_send".into()],
-            ..McpSettings::default()
+        assert!(!saved.slack_send_tools_default_on, "existing install");
+        for tool in [
+            "slack_send_message",
+            "slack_create_canvas",
+            "slack_update_message",
+        ] {
+            assert!(saved.tool_selected(Capability::SlackSends, tool), "{tool}");
+            assert!(saved.allows_tool(Capability::SlackSends, tool), "{tool}");
         }
-        .normalized();
-        assert!(picked.tool_selected(Capability::SlackSends, "slack_future_send"));
-        assert!(picked.allows_tool(Capability::SlackSends, "slack_future_send"));
+        // The category switches are unchanged: still what was saved.
+        assert!(saved.slack_reads && saved.slack_sends);
+    }
+
+    #[test]
+    fn an_explicit_off_persists_across_an_upgrade() {
+        // Switched off on this version (a default-on tool goes to
+        // disabled_tools), then upgraded again.
+        let mut saved = upgrader();
+        saved.disabled_tools = vec!["slack_update_message".into()];
+        let json = serde_json::to_string(&saved).unwrap();
+        let reloaded: McpSettings = serde_json::from_str(&json).unwrap();
+        let reloaded = reloaded.normalized();
+        assert!(!reloaded.tool_selected(Capability::SlackSends, "slack_update_message"));
+        assert!(reloaded.tool_selected(Capability::SlackSends, "slack_create_canvas"));
+        assert!(reloaded.tool_selected(Capability::SlackSends, "slack_send_message"));
+    }
+
+    #[test]
+    fn a_future_send_tool_defaults_on() {
+        let saved = upgrader();
+        assert!(saved.tool_selected(Capability::SlackSends, "slack_future_send"));
+        assert!(saved.allows_tool(Capability::SlackSends, "slack_future_send"));
+        let off = McpSettings {
+            disabled_tools: vec!["slack_future_send".into()],
+            ..saved.clone()
+        };
+        assert!(!off.tool_selected(Capability::SlackSends, "slack_future_send"));
 
         // The capability stays the master. The per-tool choice is unchanged.
-        let off = McpSettings {
+        let category_off = McpSettings {
             slack_sends: false,
-            ..picked
+            ..saved
         };
-        assert!(off.tool_selected(Capability::SlackSends, "slack_send_message"));
-        assert!(!off.allows_tool(Capability::SlackSends, "slack_send_message"));
-        assert!(off.tool_selected(Capability::SlackSends, "slack_future_send"));
-        assert!(!off.allows_tool(Capability::SlackSends, "slack_future_send"));
+        assert!(category_off.tool_selected(Capability::SlackSends, "slack_send_message"));
+        assert!(!category_off.allows_tool(Capability::SlackSends, "slack_send_message"));
+        assert!(category_off.tool_selected(Capability::SlackSends, "slack_future_send"));
+        assert!(!category_off.allows_tool(Capability::SlackSends, "slack_future_send"));
     }
 
     #[test]
@@ -443,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn slack_send_baseline_is_the_tools_that_stay_on() {
+    fn slack_send_baseline_is_sorted_and_lists_the_first_send_tools() {
         let mut sorted = SLACK_SEND_BASELINE.to_vec();
         sorted.sort_unstable();
         sorted.dedup();

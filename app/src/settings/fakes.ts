@@ -158,7 +158,6 @@ export const SAMPLE_MCP_TOOLS: McpToolInfo[] = [
       ["slack_create_canvas", "Create a Slack canvas from a title and Markdown."],
       ["slack_update_message", "Edit the text of a message the user posted."],
     ],
-    false,
   ),
 ];
 
