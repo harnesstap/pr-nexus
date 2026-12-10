@@ -1,3 +1,0 @@
-kind: Changed
-body: "When you connect your first Slack workspace and never saved MCP server settings, the “Slack reads” and “Slack sends” switches and every Slack send tool are on by default, including canvases, edits and send tools added later, and the workspace is ticked under “Workspaces agents may read”. Later workspaces are ticked too. Switch any of them off in Settings → MCP server. Existing Slack workspaces keep their “Slack reads” and “Slack sends” switches."
-time: 2026-12-10T01:41:30Z

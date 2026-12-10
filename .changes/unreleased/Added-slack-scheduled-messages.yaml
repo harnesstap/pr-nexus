@@ -1,3 +1,0 @@
-kind: Added
-body: "Agents can schedule a Slack message, list the scheduled ones and cancel one (slack_schedule_message, slack_list_scheduled_messages, slack_delete_scheduled_message). The time is Unix seconds or an ISO date with a time zone, at most 120 days ahead. Scheduling and cancelling wait for your approval like any send and need no new scope. Slack lists only messages scheduled this way, not ones set in the Slack app"
-time: 2026-12-10T09:30:00Z

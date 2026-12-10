@@ -1,3 +1,0 @@
-kind: Changed
-body: "Agents (MCP): every Slack send tool in Settings → MCP server is now on by default, including canvases, edits and send tools added in later versions, also for installs that already used Slack with PR Nexus. A tool you switched off stays off. The “Slack reads” and “Slack sends” switches of existing installs are unchanged, and every send still follows your approval settings."
-time: 2026-12-10T04:40:00Z

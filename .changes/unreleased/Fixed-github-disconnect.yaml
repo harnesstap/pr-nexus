@@ -1,3 +1,0 @@
-kind: Fixed
-body: "Settings → GitHub: Disconnect GitHub removes this profile's GitHub account, its stored token and its cached pull requests with their notes and Slack request history, then reopens setup; it asks first and never signs gh out. Reconnecting with another GitHub account now replaces the old one, with the same deletions; before, the first account stayed in use. Reconnecting the same account keeps its data."
-time: 2026-12-10T04:10:00Z
