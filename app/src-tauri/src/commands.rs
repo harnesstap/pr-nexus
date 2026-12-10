@@ -792,18 +792,21 @@ fn store_github(
         state.vault.set(&key, &token)?;
         Some(key)
     };
-    state.store.upsert_account(Account {
-        id: AccountId(0),
-        kind: AccountKind::GitHub,
-        display_name: viewer.login.clone(),
-        host: "github.com".into(),
-        external_id: viewer.id.clone(),
-        slack_workspace: None,
-        login: viewer.login.clone(),
-        auth_mode: stored_mode,
-        keychain_key,
-        created_at: Utc::now(),
-    })?;
+    keep_only_github_account(
+        state,
+        Account {
+            id: AccountId(0),
+            kind: AccountKind::GitHub,
+            display_name: viewer.login.clone(),
+            host: "github.com".into(),
+            external_id: viewer.id.clone(),
+            slack_workspace: None,
+            login: viewer.login.clone(),
+            auth_mode: stored_mode,
+            keychain_key,
+            created_at: Utc::now(),
+        },
+    )?;
     settings::set_viewer_orgs(&state.store, &viewer.organizations)?;
     settings::set_sso_orgs(&state.store, &viewer.organizations_needing_sso)?;
     Ok(GithubSession {
@@ -811,6 +814,82 @@ fn store_github(
         organizations: viewer.organizations,
         organizations_needing_sso: viewer.organizations_needing_sso,
     })
+}
+
+/// Signs the active profile out of GitHub: every GitHub account row goes,
+/// with its stored token and, by cascade, its cached pull requests. A `gh`
+/// token is never stored, so `gh` itself is untouched.
+#[tauri::command]
+pub async fn disconnect_github(app: State<'_, std::sync::Arc<AppState>>) -> Result<(), AppError> {
+    let app = blocking::Handle::new(&app);
+    blocking::run(move || disconnect_github_now(app.inner().as_ref())).await
+}
+
+fn disconnect_github_now(state: &AppState) -> Result<(), AppError> {
+    drop_github_accounts(state, &state::github_accounts(&state.store)?)?;
+    settings::set_sso_orgs(&state.store, &[])?;
+    Ok(())
+}
+
+/// A profile has one GitHub account (§8.4). Connecting a different one
+/// replaces the others, so it is the account every sync and query uses;
+/// reconnecting the same account keeps its row and its data.
+fn keep_only_github_account(state: &AppState, account: Account) -> Result<Account, AppError> {
+    let others: Vec<Account> = state::github_accounts(&state.store)?
+        .into_iter()
+        .filter(|other| other.external_id != account.external_id)
+        .collect();
+    // The same account connected another way (a PAT, then gh) stops pointing
+    // at its stored token; that token is removed too.
+    let stale_keys: Vec<String> = state::github_accounts(&state.store)?
+        .iter()
+        .filter(|same| same.external_id == account.external_id)
+        .filter_map(|same| same.keychain_key.clone())
+        .filter(|key| account.keychain_key.as_ref() != Some(key))
+        .collect();
+    let kept = state.store.upsert_account(account)?;
+    for key in &stale_keys {
+        state.vault.remove(key)?;
+    }
+    if !others.is_empty() {
+        drop_github_accounts(state, &others)?;
+        crate::live::request_sync(state);
+    }
+    Ok(kept)
+}
+
+/// Deletes `accounts`, their stored tokens and, by cascade, their cached
+/// pull requests, notes and Slack request history.
+fn drop_github_accounts(state: &AppState, accounts: &[Account]) -> Result<(), AppError> {
+    // A running sync unwinds at its next progress report; the gate keeps a
+    // new one from writing rows for an account that is about to go.
+    state.profiles.bump();
+    let _gate = state
+        .sync_gate
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for account in accounts {
+        // Remove the token first: if the keychain refuses, the account row
+        // stays, so a retry can find the token again.
+        if let Some(key) = &account.keychain_key {
+            state.vault.remove(key)?;
+        }
+        state.store.delete_account(account.id)?;
+    }
+    forget_github_caches(state);
+    Ok(())
+}
+
+/// Drops what the app cached in memory for GitHub accounts that are gone.
+/// Pull request ids are reused by SQLite once their rows are deleted, so a
+/// kept entry could be shown for another account's pull request.
+fn forget_github_caches(state: &AppState) {
+    let poisoned = std::sync::PoisonError::into_inner;
+    state.github_clients.lock().unwrap_or_else(poisoned).clear();
+    state.owners.lock().unwrap_or_else(poisoned).clear();
+    state.owner_refresh.lock().unwrap_or_else(poisoned).clear();
+    state.branch_cache.clear();
+    state.list_cache.clear();
 }
 
 #[tauri::command]
@@ -2373,6 +2452,198 @@ mod tests {
             state.store.upsert_pull_request(repo.id, pr).unwrap();
         }
         (dir, state)
+    }
+
+    #[test]
+    fn disconnect_github_drops_the_account_its_token_and_its_pull_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("pr-nexus.db"), false);
+        crate::demo::seed_if_empty(&state.store).unwrap();
+        let account = state::github_account(&state.store).unwrap().unwrap();
+        state.vault.set("github:old", "token").unwrap();
+        state
+            .store
+            .upsert_account(Account {
+                keychain_key: Some("github:old".into()),
+                ..account.clone()
+            })
+            .unwrap();
+        settings::set_sso_orgs(&state.store, &["acme".into()]).unwrap();
+        assert!(
+            !state
+                .store
+                .list_pull_requests_for_account(account.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        disconnect_github_now(&state).unwrap();
+
+        assert!(state::github_accounts(&state.store).unwrap().is_empty());
+        assert_eq!(state.vault.get("github:old").unwrap(), None);
+        assert!(
+            state
+                .store
+                .list_pull_requests_for_account(account.id)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(settings::sso_orgs(&state.store).unwrap().is_empty());
+    }
+
+    #[test]
+    fn connecting_another_github_account_replaces_the_current_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("pr-nexus.db"), false);
+        crate::demo::seed_if_empty(&state.store).unwrap();
+        let old = state::github_account(&state.store).unwrap().unwrap();
+        state.vault.set("github:old", "token").unwrap();
+        let old = state
+            .store
+            .upsert_account(Account {
+                keychain_key: Some("github:old".into()),
+                ..old
+            })
+            .unwrap();
+
+        // The same account again keeps its row and its pull requests.
+        let same = keep_only_github_account(&state, old.clone()).unwrap();
+        assert_eq!(same.id, old.id);
+        assert!(
+            !state
+                .store
+                .list_pull_requests_for_account(old.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        let new = keep_only_github_account(
+            &state,
+            Account {
+                id: AccountId(0),
+                external_id: "U_grace".into(),
+                login: "grace".into(),
+                display_name: "grace".into(),
+                keychain_key: Some("github:U_grace".into()),
+                ..old.clone()
+            },
+        )
+        .unwrap();
+
+        let accounts = state::github_accounts(&state.store).unwrap();
+        assert_eq!(
+            accounts.iter().map(|a| a.id).collect::<Vec<_>>(),
+            vec![new.id]
+        );
+        assert_eq!(state.vault.get("github:old").unwrap(), None);
+        assert!(
+            state
+                .store
+                .list_pull_requests_for_account(old.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn disconnect_github_keeps_slack_and_drops_notes_and_slack_request_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("pr-nexus.db"), false);
+        crate::demo::seed_if_empty(&state.store).unwrap();
+        let account = state::github_account(&state.store).unwrap().unwrap();
+        let slack = state
+            .store
+            .insert_account(Account {
+                id: AccountId(0),
+                kind: AccountKind::Slack,
+                display_name: "Acme".into(),
+                host: "acme.slack.com".into(),
+                external_id: "T_ACME".into(),
+                slack_workspace: Some("acme".into()),
+                login: "ada".into(),
+                auth_mode: AuthMode::Slack,
+                keychain_key: Some("slack:T_ACME".into()),
+                created_at: Utc::now(),
+            })
+            .unwrap();
+        state.vault.set("slack:T_ACME", "slack-token").unwrap();
+        let prs = state
+            .store
+            .list_pull_requests_for_account(account.id)
+            .unwrap();
+        let with_history = prs
+            .iter()
+            .find(|pr| !state.store.list_review_requests(pr.id).unwrap().is_empty())
+            .expect("demo seeds a Slack review request")
+            .id;
+        state
+            .store
+            .set_pr_note(with_history, "note".into(), Utc::now())
+            .unwrap();
+
+        disconnect_github_now(&state).unwrap();
+
+        assert!(state.store.pr_note(with_history).unwrap().is_none());
+        assert!(
+            state
+                .store
+                .list_review_requests(with_history)
+                .unwrap()
+                .is_empty()
+        );
+        let accounts = state.store.list_accounts().unwrap();
+        assert_eq!(
+            accounts.iter().map(|a| a.id).collect::<Vec<_>>(),
+            vec![slack.id]
+        );
+        assert!(state.vault.get("slack:T_ACME").unwrap().is_some());
+    }
+
+    #[test]
+    fn reconnecting_the_same_github_account_with_gh_forgets_its_stored_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("pr-nexus.db"), false);
+        crate::demo::seed_if_empty(&state.store).unwrap();
+        let old = state::github_account(&state.store).unwrap().unwrap();
+        state.vault.set("github:old", "token").unwrap();
+        let old = state
+            .store
+            .upsert_account(Account {
+                keychain_key: Some("github:old".into()),
+                ..old
+            })
+            .unwrap();
+
+        // Switched to gh: the row no longer points at the stored token.
+        let gh = keep_only_github_account(
+            &state,
+            Account {
+                auth_mode: AuthMode::GhCli,
+                keychain_key: None,
+                ..old.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(gh.id, old.id);
+        assert_eq!(state.vault.get("github:old").unwrap(), None);
+        assert!(
+            !state
+                .store
+                .list_pull_requests_for_account(old.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn disconnecting_github_twice_is_harmless() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("pr-nexus.db"), false);
+        crate::demo::seed_if_empty(&state.store).unwrap();
+        disconnect_github_now(&state).unwrap();
+        // Nothing left to drop: a second disconnect is a no-op.
+        disconnect_github_now(&state).unwrap();
+        assert!(state::github_accounts(&state.store).unwrap().is_empty());
     }
 
     fn request(view_key: &str, query: &str) -> listing::PageRequest {

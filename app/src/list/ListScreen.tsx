@@ -1450,6 +1450,10 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                   onMentionsChange={(scope) => onBoot({ ...boot, slack_mentions: scope })}
                   onWorkspacesChange={(workspaces) => onBoot({ ...boot, slack_workspaces: workspaces })}
                   onReconnectGithub={onRerunSetup}
+                  onGithubDisconnected={async () => {
+                    onBoot(await api.bootstrap());
+                    onRerunSetup?.();
+                  }}
                 />
               }
             />
