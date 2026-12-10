@@ -44,10 +44,12 @@ pub trait Upstream: Send + Sync {
     fn enterprise(&self, state: &AppState, account: &Account) -> Option<String>;
     /// The scopes the grant lists; `None` when unknown.
     fn granted_scopes(&self, state: &AppState, account: &Account) -> Option<Vec<String>>;
-    /// Who answers [`super::sends::UPDATE_MESSAGE`]. Slack's MCP server has
-    /// no edit tool, so the official upstream answers it with the Web API
-    /// `chat.update`; fixtures and tests answer it like any other tool.
-    fn editor(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+    /// Who answers the tools in [`super::sends::web_api_tool`]: an edit and
+    /// the scheduled-message tools. Slack's MCP server has no edit tool and
+    /// cannot list or cancel a scheduled message, so the official upstream
+    /// answers them with the Web API; fixtures and tests answer them like
+    /// any other tool.
+    fn web_api(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
         self.caller(state, ws)
     }
 }
@@ -83,8 +85,8 @@ impl Upstream for Official {
         crate::slack::granted_scopes(state, account)
     }
 
-    fn editor(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
-        Ok(Arc::new(WebEditor {
+    fn web_api(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        Ok(Arc::new(WebApi {
             vault: state.vault.clone(),
             demo: state.demo,
             account: ws.account.clone(),
@@ -92,49 +94,120 @@ impl Upstream for Official {
     }
 }
 
-/// Answers `slack_update_message` with `chat.update` (§7.11): the second
-/// direct Web API call, because Slack's MCP server cannot edit a message.
-struct WebEditor {
+/// Answers an edit and the scheduled-message tools with the Web API (§7.11):
+/// `chat.update`, `chat.scheduleMessage`, `chat.scheduledMessages.list` and
+/// `chat.deleteScheduledMessage`, because Slack's MCP server cannot edit a
+/// message or list or cancel a scheduled one.
+struct WebApi {
     vault: Arc<pr_nexus_providers::vault::Vault>,
     demo: bool,
     account: Account,
 }
 
-impl ToolCaller for WebEditor {
+impl WebApi {
+    fn key(&self) -> &str {
+        self.account.keychain_key.as_deref().unwrap_or_default()
+    }
+}
+
+impl ToolCaller for WebApi {
     fn call(
         &self,
         tool: &str,
         arguments: JsonObject,
     ) -> Result<slack_mcp::schema::ToolOutput, ProviderError> {
-        if tool != super::sends::UPDATE_MESSAGE {
-            return Err(ProviderError::Unsupported(format!(
-                "{tool} is not answered by the Web API"
-            )));
-        }
+        use super::sends::{DELETE_SCHEDULED, LIST_SCHEDULED, SCHEDULE_MESSAGE, UPDATE_MESSAGE};
+        use pr_nexus_providers::slack_mcp::chat_schedule;
         let text = |key: &str| {
             arguments
                 .get(key)
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
         };
-        let updated = crate::slack_edit::update_message(
-            &self.vault,
-            self.demo,
-            &self.account,
-            text("channel_id"),
-            text("message_ts"),
-            text("text"),
-        )?;
-        Ok(slack_mcp::schema::ToolOutput {
-            text: serde_json::json!({
-                "ok": true,
-                "channel": updated.channel,
-                "ts": updated.ts,
-                "text": updated.text,
-            })
-            .to_string(),
+        let reply = |value: serde_json::Value| slack_mcp::schema::ToolOutput {
+            text: value.to_string(),
             ..Default::default()
-        })
+        };
+        match tool {
+            UPDATE_MESSAGE => {
+                let updated = crate::slack_edit::update_message(
+                    &self.vault,
+                    self.demo,
+                    &self.account,
+                    text("channel_id"),
+                    text("message_ts"),
+                    text("text"),
+                )?;
+                Ok(reply(serde_json::json!({
+                    "ok": true,
+                    "channel": updated.channel,
+                    "ts": updated.ts,
+                    "text": updated.text,
+                })))
+            }
+            SCHEDULE_MESSAGE => {
+                let scheduled = chat_schedule::schedule_message(
+                    slack_mcp::SLACK_WEB_API,
+                    &self.vault,
+                    self.key(),
+                    text("channel_id"),
+                    arguments
+                        .get("post_at")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or_default(),
+                    text("message"),
+                    Some(text("thread_ts")),
+                    arguments
+                        .get("reply_broadcast")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                )?;
+                Ok(reply(serde_json::json!({
+                    "result": super::scheduled::scheduled_sentence(
+                        &scheduled.channel,
+                        &scheduled.scheduled_message_id,
+                        scheduled.post_at,
+                    ),
+                })))
+            }
+            LIST_SCHEDULED => {
+                let page = chat_schedule::list_scheduled(
+                    slack_mcp::SLACK_WEB_API,
+                    &self.vault,
+                    self.key(),
+                    &chat_schedule::ListFilter {
+                        channel: Some(text("channel_id")),
+                        limit: arguments
+                            .get("limit")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|limit| u32::try_from(limit).ok()),
+                        cursor: Some(text("cursor")),
+                    },
+                )?;
+                Ok(reply(serde_json::json!({
+                    "scheduled_messages": page.messages,
+                    "next_cursor": page.next_cursor,
+                })))
+            }
+            DELETE_SCHEDULED => {
+                chat_schedule::delete_scheduled(
+                    slack_mcp::SLACK_WEB_API,
+                    &self.vault,
+                    self.key(),
+                    text("channel_id"),
+                    text("scheduled_message_id"),
+                )?;
+                Ok(reply(serde_json::json!({
+                    "result": super::scheduled::cancelled_sentence(
+                        text("channel_id"),
+                        text("scheduled_message_id"),
+                    ),
+                })))
+            }
+            other => Err(ProviderError::Unsupported(format!(
+                "{other} is not answered by the Web API"
+            ))),
+        }
     }
 }
 
@@ -150,8 +223,10 @@ pub fn per_minute(tool: &str) -> usize {
         "slack_get_reactions" | "slack_read_canvas" => 50,
         "slack_read_channel" | "slack_read_thread" => 50,
         "slack_schedule_message" | "slack_add_reaction" => 50,
-        // `chat.update` is Tier 3.
-        "slack_update_message" => 50,
+        // `chat.update`, `chat.scheduledMessages.list` and
+        // `chat.deleteScheduledMessage` are Tier 3.
+        "slack_update_message" | "slack_list_scheduled_messages" => 50,
+        "slack_delete_scheduled_message" => 50,
         // Slack documents "special" limits for sends; one a second at most.
         "slack_send_message" | "slack_send_message_draft" => 20,
         // `canvases.create` is Tier 2.
@@ -300,8 +375,8 @@ impl SlackProxy {
             return Err(err);
         }
         let upstream = self.upstream(state);
-        let caller = if tool == super::sends::UPDATE_MESSAGE {
-            upstream.editor(state, ws)?
+        let caller = if super::sends::web_api_tool(tool) {
+            upstream.web_api(state, ws)?
         } else {
             upstream.caller(state, ws)?
         };

@@ -36,7 +36,7 @@ pub fn slack_tools() -> Vec<ToolSpec> {
         input_schema,
         handler,
     };
-    vec![
+    let mut tools = vec![
         spec(
             "slack_list_workspaces",
             "List Slack workspaces",
@@ -169,7 +169,9 @@ pub fn slack_tools() -> Vec<ToolSpec> {
             input_schema: schema_for_type::<SearchArgs>,
             handler: |state, args| search(state, args, "slack_search_public_and_private"),
         },
-    ]
+    ];
+    tools.push(super::scheduled::list_tool());
+    tools
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

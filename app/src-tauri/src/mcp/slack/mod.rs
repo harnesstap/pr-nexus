@@ -16,6 +16,7 @@ pub mod fixtures;
 pub mod ids;
 pub mod link;
 pub mod reviews;
+pub mod scheduled;
 pub mod sends;
 pub mod session;
 mod tools;

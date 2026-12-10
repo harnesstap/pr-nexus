@@ -1,5 +1,5 @@
-//! Slack writes agents ask for: send, schedule, draft, react, create a
-//! canvas, edit a message (SPEC §10.1.3).
+//! Slack writes agents ask for: send, schedule, cancel a scheduled message,
+//! draft, react, create a canvas, edit a message (SPEC §10.1.3).
 //!
 //! Each call names its workspace and becomes a [`Proposal`]. Whether it
 //! waits for the user follows [`SlackSendMode`]: `approve_all` holds every
@@ -14,6 +14,7 @@
 use std::collections::VecDeque;
 
 use chrono::Utc;
+use pr_nexus_providers::slack_mcp::chat_schedule;
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::JsonObject;
 use schemars::JsonSchema;
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 
 use super::elicit::{self, Outcome};
 use super::ids;
+use super::scheduled::{PostAt, post_at_seconds};
 use super::session;
 use super::tools::{exposed, matches, run, validation, workspace_ref};
 use super::upstream::Exposed;
@@ -148,14 +150,35 @@ pub fn send_tools() -> Vec<ToolSpec> {
             |state, args| propose::<SendArgs>(state, args, "slack_send_message"),
         ),
         spec(
-            "slack_schedule_message",
+            SCHEDULE_MESSAGE,
             "Schedule a Slack message",
             leak(format!(
-                "Schedule a message for `post_at` (Unix seconds, at least 2 minutes ahead and at most \
-                    120 days).{AFTER}"
+                "Schedule a message for `post_at`: Unix seconds, or an ISO 8601 datetime with a time \
+                    zone such as `2026-12-10T09:00:00-10:00`. It must be in the future and at most \
+                    {} days ahead. `text` is standard Markdown, as for slack_send_message. The reply names \
+                    the `Scheduled message ID` (`Q…`): slack_delete_scheduled_message cancels it with \
+                    that ID until a minute before it posts, and slack_list_scheduled_messages lists \
+                    what is still pending. PR Nexus calls Slack's chat.scheduleMessage with the \
+                    user's own sign-in.{AFTER}",
+                chat_schedule::MAX_AHEAD_DAYS
             )),
             schema_for_type::<ScheduleArgs>,
-            |state, args| propose::<ScheduleArgs>(state, args, "slack_schedule_message"),
+            propose_schedule,
+        ),
+        spec(
+            DELETE_SCHEDULED,
+            "Cancel a scheduled Slack message",
+            leak(format!(
+                "Cancel a message scheduled with slack_schedule_message, before it posts. \
+                    `scheduled_message_id` (`Q…`) comes from that call or from \
+                    slack_list_scheduled_messages, and `channel_id` is the channel it will post \
+                    to. Slack refuses once it has posted or is due within {} seconds. Slack's MCP \
+                    server has no such tool, so PR Nexus calls Slack's chat.deleteScheduledMessage \
+                    with the user's own sign-in.{AFTER}",
+                chat_schedule::CANCEL_GRACE_SECS
+            )),
+            schema_for_type::<DeleteScheduledArgs>,
+            propose_delete_scheduled,
         ),
         spec(
             "slack_send_message_draft",
@@ -209,7 +232,7 @@ pub fn send_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "slack_get_proposal",
             title: "Check a Slack send",
-            description: "The state of a send, schedule, draft, reaction, canvas or edit this session asked for: \
+            description: "The state of a send, schedule, cancelled schedule, draft, reaction, canvas or edit this session asked for: \
                 `pending` (waiting for the user), `sent` (with Slack's reply in `result`), `failed` \
                 (Slack's error) or `rejected` by the user.",
             capability: Capability::SlackSends,
@@ -227,6 +250,26 @@ pub const CREATE_CANVAS: &str = "slack_create_canvas";
 /// Edits a message. Slack's MCP server has no such tool, so this one is
 /// answered by the Web API `chat.update` (see [`super::upstream::Upstream::editor`]).
 pub const UPDATE_MESSAGE: &str = "slack_update_message";
+
+/// Schedules a message. Answered by the Web API `chat.scheduleMessage`, so
+/// that the reply carries the `scheduled_message_id` that cancels it.
+pub const SCHEDULE_MESSAGE: &str = "slack_schedule_message";
+
+/// Cancels a scheduled message with the Web API `chat.deleteScheduledMessage`.
+pub const DELETE_SCHEDULED: &str = "slack_delete_scheduled_message";
+
+/// Lists the pending scheduled messages with `chat.scheduledMessages.list`.
+/// A read tool (see [`super::scheduled`]), answered by the Web API too.
+pub const LIST_SCHEDULED: &str = "slack_list_scheduled_messages";
+
+/// Whether the Web API answers `tool` instead of Slack's MCP server (see
+/// [`super::upstream::Upstream::web_api`]).
+pub fn web_api_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        UPDATE_MESSAGE | SCHEDULE_MESSAGE | DELETE_SCHEDULED | LIST_SCHEDULED
+    )
+}
 
 /// Tool descriptions live for the whole run.
 fn leak(text: String) -> &'static str {
@@ -290,43 +333,34 @@ impl WriteArgs for SendArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleArgs {
-    /// Workspace to send in (required).
+    /// Workspace to schedule in (required).
     pub workspace: String,
     /// Channel, DM or user ID; qualified IDs must be this workspace's.
     pub channel_id: String,
-    /// Message, Slack markdown.
-    pub message: String,
-    /// Unix seconds.
-    pub post_at: i64,
+    /// Message, standard Markdown, at most 12,000 characters.
+    #[serde(alias = "message")]
+    pub text: String,
+    /// When to post it: Unix seconds, or an ISO 8601 datetime with a time zone
+    /// (`2026-12-10T09:00:00-10:00`, or `Z` for UTC). Must be in the future.
+    pub post_at: PostAt,
+    /// Reply in this thread (the parent's `ts`).
     #[serde(default)]
     pub thread_ts: Option<String>,
+    /// With `thread_ts`: also post the reply to the channel.
     #[serde(default)]
     pub reply_broadcast: Option<bool>,
 }
 
-impl WriteArgs for ScheduleArgs {
-    fn workspace(&self) -> &str {
-        &self.workspace
-    }
-    fn channel_id(&self) -> &str {
-        &self.channel_id
-    }
-    fn rest(&self) -> JsonObject {
-        let mut out = JsonObject::new();
-        put(&mut out, "message", Some(json!(self.message)));
-        put(&mut out, "post_at", Some(json!(self.post_at)));
-        put(
-            &mut out,
-            "thread_ts",
-            self.thread_ts.clone().map(Value::String),
-        );
-        put(
-            &mut out,
-            "reply_broadcast",
-            self.reply_broadcast.map(Value::Bool),
-        );
-        out
-    }
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteScheduledArgs {
+    /// Workspace of the scheduled message (required).
+    pub workspace: String,
+    /// Channel the message will post to; qualified IDs must be this workspace's.
+    pub channel_id: String,
+    /// `scheduled_message_id` (`Q…`) from slack_schedule_message or
+    /// slack_list_scheduled_messages.
+    pub scheduled_message_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -439,7 +473,7 @@ pub(super) fn target(state: &AppState, workspace: &str) -> Result<Exposed, AppEr
 }
 
 /// The bare channel ID, refusing one qualified for another workspace.
-fn channel_in(ws: &Exposed, value: &str) -> Result<String, AppError> {
+pub(super) fn channel_in(ws: &Exposed, value: &str) -> Result<String, AppError> {
     let id = ids::parse(value)
         .ok_or_else(|| validation(format!("channel_id {value:?} is not a Slack ID")))?;
     match id.qualifier {
@@ -548,6 +582,71 @@ fn propose_update(state: &AppState, arguments: JsonObject) -> Result<Value, AppE
     upstream.insert("message_ts".into(), json!(message_ts));
     upstream.insert("text".into(), json!(text));
     submit(state, &ws, UPDATE_MESSAGE, Some(channel), upstream)
+}
+
+fn propose_schedule(state: &AppState, arguments: JsonObject) -> Result<Value, AppError> {
+    let ScheduleArgs {
+        workspace,
+        channel_id,
+        text,
+        post_at,
+        thread_ts,
+        reply_broadcast,
+    } = parse(arguments)?;
+    if text.trim().is_empty() {
+        return Err(validation("text must not be empty"));
+    }
+    let max = chat_schedule::MAX_TEXT_CHARS;
+    if text.chars().count() > max {
+        return Err(validation(format!("text must be at most {max} characters")));
+    }
+    let post_at = post_at_seconds(&post_at, Utc::now().timestamp())?;
+    let thread_ts = thread_ts
+        .map(|ts| ts.trim().to_owned())
+        .filter(|ts| !ts.is_empty());
+    if let Some(ts) = &thread_ts
+        && !pr_nexus_core::review::permalink::is_ts(ts)
+    {
+        return Err(validation(
+            "thread_ts must be a Slack message timestamp such as 1700000000.000100",
+        ));
+    }
+    if reply_broadcast == Some(true) && thread_ts.is_none() {
+        return Err(validation("reply_broadcast needs thread_ts"));
+    }
+    let ws = target(state, &workspace)?;
+    let channel = channel_in(&ws, &channel_id)?;
+    let mut upstream = JsonObject::new();
+    upstream.insert("channel_id".into(), json!(channel));
+    upstream.insert("message".into(), json!(text));
+    upstream.insert("post_at".into(), json!(post_at));
+    put(&mut upstream, "thread_ts", thread_ts.map(Value::String));
+    put(
+        &mut upstream,
+        "reply_broadcast",
+        reply_broadcast.map(Value::Bool),
+    );
+    submit(state, &ws, SCHEDULE_MESSAGE, Some(channel), upstream)
+}
+
+fn propose_delete_scheduled(state: &AppState, arguments: JsonObject) -> Result<Value, AppError> {
+    let DeleteScheduledArgs {
+        workspace,
+        channel_id,
+        scheduled_message_id,
+    } = parse(arguments)?;
+    let id = scheduled_message_id.trim();
+    if !chat_schedule::valid_id(id) {
+        return Err(validation(
+            "scheduled_message_id must be a Slack scheduled message ID such as Q0123ABCDEF",
+        ));
+    }
+    let ws = target(state, &workspace)?;
+    let channel = channel_in(&ws, &channel_id)?;
+    let mut upstream = JsonObject::new();
+    upstream.insert("channel_id".into(), json!(channel));
+    upstream.insert("scheduled_message_id".into(), json!(id));
+    submit(state, &ws, DELETE_SCHEDULED, Some(channel), upstream)
 }
 
 /// Record one write as a proposal, then send it, ask in the agent, or
@@ -771,11 +870,14 @@ fn remember_edit(state: &AppState, ws: &Exposed, arguments: &JsonObject) {
 /// The user scope Slack wants for each send tool ([Slack MCP server
 /// overview, "OAuth scopes"](https://docs.slack.dev/ai/slack-mcp-server/#oauth-scopes)).
 /// Slack does not list one for drafts; they are messages, so `chat:write`.
-/// An edit is Slack's `chat.update`, which needs `chat:write` too.
+/// An edit is Slack's `chat.update`, and scheduling and cancelling are
+/// `chat.scheduleMessage` and `chat.deleteScheduledMessage`: all need
+/// `chat:write` too.
 pub(super) fn send_scope(tool: &str) -> Option<&'static str> {
     match tool {
         "slack_send_message"
-        | "slack_schedule_message"
+        | SCHEDULE_MESSAGE
+        | DELETE_SCHEDULED
         | "slack_send_message_draft"
         | UPDATE_MESSAGE => Some("chat:write"),
         "slack_add_reaction" => Some("reactions:write"),

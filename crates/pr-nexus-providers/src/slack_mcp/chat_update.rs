@@ -127,7 +127,7 @@ fn check_input(channel: &str, ts: &str, text: &str) -> Result<(), ProviderError>
 }
 
 /// The user token of the grant under `key`, the one the MCP session uses.
-fn access_token(vault: &Vault, key: &str) -> Result<String, ProviderError> {
+pub(super) fn access_token(vault: &Vault, key: &str) -> Result<String, ProviderError> {
     let missing = || {
         ProviderError::Unauthorized(
             "No Slack sign-in is saved for this workspace. Sign in again in Settings → Slack."
@@ -150,7 +150,7 @@ fn access_token(vault: &Vault, key: &str) -> Result<String, ProviderError> {
         .ok_or_else(missing)
 }
 
-fn rate_limited(retry_after: Option<i64>) -> ProviderError {
+pub(super) fn rate_limited(retry_after: Option<i64>) -> ProviderError {
     let wait = retry_after.unwrap_or(DEFAULT_RETRY_SECS).max(1);
     ProviderError::RateLimited {
         reset_at: Utc::now() + chrono::Duration::seconds(wait),

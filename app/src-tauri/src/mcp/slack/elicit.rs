@@ -59,6 +59,7 @@ pub fn message(
     let action = match tool {
         "slack_send_message" => "Send this Slack message",
         "slack_schedule_message" => "Schedule this Slack message",
+        "slack_delete_scheduled_message" => "Cancel this scheduled Slack message",
         "slack_send_message_draft" => "Save this Slack draft",
         "slack_add_reaction" => "Add this Slack reaction",
         "request_reviews" => "Send this Slack review request",
@@ -92,6 +93,9 @@ pub fn message(
     }
     if let (None, Some(ts), Some(body)) = (text("emoji"), text("message_ts"), text("text")) {
         out.push_str(&format!("\nMessage: {ts}\n\nNew text:\n{body}"));
+    }
+    if let Some(id) = text("scheduled_message_id") {
+        out.push_str(&format!("\nScheduled message ID: {id}"));
     }
     if let Some(title) = text("title") {
         out.push_str(&format!("\nTitle: {title}"));
