@@ -1,0 +1,3 @@
+kind: Fixed
+body: "macOS: PR Nexus no longer uses CPU while idle after showing desktop notifications. Each notification used to keep a thread that polled Notification Center every half second until it was dismissed; notifications are now posted through Apple's notification center and a click still opens the pull request"
+time: 2026-12-11T07:42:46Z

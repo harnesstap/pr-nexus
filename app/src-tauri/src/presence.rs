@@ -30,6 +30,7 @@ pub const OPEN_EVENT: &str = "pr-nexus://open";
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static QUITTING: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_os = "macos"))]
 static LISTENING: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicI32 = AtomicI32::new(1);
 static OPEN: LazyLock<Mutex<HashMap<i32, OpenTarget>>> =
@@ -344,6 +345,19 @@ pub fn forget_clicks() {
     OPEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
 }
 
+/// Routes notification clicks to [`reveal`].
+///
+/// On macOS the plugin's click listener makes every notification keep a
+/// thread that polls Notification Center until the notification goes away, so
+/// clicks come through Apple's notification center delegate instead
+/// (`macos_notifications`). Outside an app bundle (`tauri dev`) there is no
+/// delegate and clicks are not tracked.
+#[cfg(target_os = "macos")]
+fn ensure_clicks(_app: &AppHandle) {
+    crate::macos_notifications::install();
+}
+
+#[cfg(not(target_os = "macos"))]
 fn ensure_clicks(app: &AppHandle) {
     if LISTENING.swap(true, Ordering::SeqCst) {
         return;
@@ -357,11 +371,7 @@ fn ensure_clicks(app: &AppHandle) {
         let Some(note) = performed.notification() else {
             return;
         };
-        let target = OPEN
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&note.id());
-        if let Some(target) = target {
+        if let Some(target) = take_click(note.id()) {
             reveal(&handle, &target.view, target.pr_id);
         }
     }) {
@@ -370,30 +380,65 @@ fn ensure_clicks(app: &AppHandle) {
     }
 }
 
+/// Where the notification with click id `id` goes, once.
+fn take_click(id: i32) -> Option<OpenTarget> {
+    OPEN.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&id)
+}
+
+/// Opens what the clicked notification `id` named, when it is still known.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn open_notification_target(id: i32) {
+    let Some(target) = take_click(id) else {
+        return;
+    };
+    if let Some(app) = APP.get() {
+        reveal(app, &target.view, target.pr_id);
+    }
+}
+
+/// Drops the click target of a notification that was never shown.
+pub(crate) fn forget_notification_target(id: i32) {
+    take_click(id);
+}
+
 /// Keeps where a notification's click goes, and returns its id.
 fn remember_click(view: &str, pr_id: Option<i64>) -> i32 {
     let mut id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     if id <= 0 {
         id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     }
-    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let target = OpenTarget {
+        view: view.to_owned(),
+        pr_id,
+    };
+    keep_click(
+        &mut OPEN.lock().unwrap_or_else(PoisonError::into_inner),
+        id,
+        target,
+    );
+    id
+}
+
+/// Adds a click target, dropping the oldest once about 40 are kept.
+fn keep_click(open: &mut HashMap<i32, OpenTarget>, id: i32, target: OpenTarget) {
     if open.len() > 40
         && let Some(oldest) = open.keys().copied().min()
     {
         open.remove(&oldest);
     }
-    open.insert(
-        id,
-        OpenTarget {
-            view: view.to_owned(),
-            pr_id,
-        },
-    );
-    id
+    open.insert(id, target);
 }
 
 fn show_one(app: &AppHandle, notice: &Notice) {
     let id = remember_click(notice.view, notice.pr_id);
+    #[cfg(target_os = "macos")]
+    if crate::macos_notifications::post(id, &notice.title, &notice.body) {
+        return;
+    }
+    // On macOS this is only reached outside an app bundle. No click listener
+    // is registered there, so the plugin posts without waiting for a click.
     let shown = app
         .notification()
         .builder()
@@ -405,9 +450,7 @@ fn show_one(app: &AppHandle, notice: &Notice) {
         .auto_cancel()
         .show();
     if let Err(err) = shown {
-        OPEN.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
+        forget_notification_target(id);
         tracing::debug!(error = %err, "notification not shown");
     }
 }
@@ -475,6 +518,32 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .contains_key(&id)
         );
+    }
+
+    /// The macOS delegate gets back the id `show_one` posted, and a click
+    /// opens its target once (§8.5).
+    #[test]
+    fn a_notification_click_routes_to_its_target_once() {
+        let mut open = HashMap::new();
+        for id in 1..=60 {
+            let target = OpenTarget {
+                view: "review".to_owned(),
+                pr_id: Some(i64::from(id)),
+            };
+            keep_click(&mut open, id, target);
+        }
+        assert!(open.len() <= 42);
+        assert!(!open.contains_key(&1), "the oldest targets are dropped");
+
+        let identifier = crate::macos_notifications::request_identifier(60);
+        let id = crate::macos_notifications::clicked_notice(
+            &identifier,
+            crate::macos_notifications::DEFAULT_ACTION,
+        )
+        .unwrap();
+        let target = open.remove(&id).unwrap();
+        assert_eq!((target.view.as_str(), target.pr_id), ("review", Some(60)));
+        assert!(open.remove(&id).is_none());
     }
 
     /// Load more, the To review search, a GitHub filter and the MCP list
