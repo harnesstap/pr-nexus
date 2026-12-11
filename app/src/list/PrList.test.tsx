@@ -80,6 +80,8 @@ function Harness({
   githubAnyState = false,
   wipLimit = null,
   onCopyStandup,
+  viewerLogin,
+  onApprovePullRequests,
 }: {
   rows: SearchRow[];
   projects?: ProjectDto[];
@@ -107,6 +109,8 @@ function Harness({
   githubAnyState?: boolean;
   wipLimit?: number | null;
   onCopyStandup?: () => void;
+  viewerLogin?: string;
+  onApprovePullRequests?: (rows: { id: number; repo: string; number: number; title: string }[]) => void;
 }) {
   const [view, setView] = useState<SavedView>(initialView ?? defaultView());
   const [currentView, setCurrentView] = useState(viewKey);
@@ -142,6 +146,8 @@ function Harness({
       githubAnyState={githubAnyState}
       wipLimit={wipLimit}
       onCopyStandup={onCopyStandup}
+      viewerLogin={viewerLogin}
+      onApprovePullRequests={onApprovePullRequests}
     />
   );
 }
@@ -1678,3 +1684,42 @@ test("the team filter lists the same slug from two orgs and filters each one", a
   expect(screen.getByRole("article", { name: /Labs API/ })).toBeInTheDocument();
 });
 
+
+test("Approve hides when every selected PR is the viewer's own, and a mixed selection approves only the others", async () => {
+  const mine = [
+    row({ id: 1, title: "Migrate login", author_login: "ada" }),
+    row({ id: 2, title: "Add passkeys", author_login: "Ada" }),
+    row({ id: 3, title: "Fix tax rounding", author_login: "grace" }),
+  ];
+  const approve = vi.fn();
+  await show(<Harness rows={mine} viewerLogin="ada" onApprovePullRequests={approve} />);
+  const bar = () => within(screen.getByRole("region", { name: "Selection actions" }));
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Migrate login" }));
+  expect(bar().queryByRole("button", { name: "Approve" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Add passkeys" }));
+  expect(bar().queryByRole("button", { name: "Approve" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Fix tax rounding" }));
+  fireEvent.click(bar().getByRole("button", { name: "Approve" }));
+  expect(approve).toHaveBeenCalledTimes(1);
+  expect(approve.mock.calls[0][0].map((target: { id: number }) => target.id)).toEqual([3]);
+
+  // Unselecting the other person's PR hides Approve again.
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Fix tax rounding" }));
+  expect(bar().queryByRole("button", { name: "Approve" })).toBeNull();
+});
+
+test("Approve covers the whole selection when the viewer is unknown or wrote none of it", async () => {
+  const approve = vi.fn();
+  await show(
+    <Harness
+      rows={[row({ id: 1, title: "Migrate login", author_login: "ada" }), row({ id: 2, title: "Add passkeys", author_login: "grace" })]}
+      onApprovePullRequests={approve}
+    />,
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Migrate login" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Add passkeys" }));
+  fireEvent.click(within(screen.getByRole("region", { name: "Selection actions" })).getByRole("button", { name: "Approve" }));
+  expect(approve.mock.calls[0][0].map((target: { id: number }) => target.id)).toEqual([1, 2]);
+});
