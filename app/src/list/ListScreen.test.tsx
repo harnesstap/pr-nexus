@@ -369,7 +369,10 @@ test("the sidebar's new-project field can take the current selection", async () 
 });
 
 test("Approve in the selection bar checks the selected PRs, approves them, and reloads the list", async () => {
-  const fake = api([], [pr(7, "Add passkeys"), pr(8, "Fix tax rounding")]);
+  const fake = api([], [
+    { ...pr(7, "Add passkeys"), author_login: "grace" },
+    { ...pr(8, "Fix tax rounding"), author_login: "lee" },
+  ]);
   const approve = vi.spyOn(fake, "approvePullRequests").mockResolvedValue([
     { id: 7, repo: "acme/widgets", number: 7, title: "PR 7", outcome: "approved", reason: null, message: null, draft: false },
     { id: 8, repo: "acme/widgets", number: 8, title: "PR 8", outcome: "approved", reason: null, message: null, draft: false },

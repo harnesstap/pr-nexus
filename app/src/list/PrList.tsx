@@ -10,6 +10,7 @@ import { QuickFilters } from "./QuickFilters";
 import { RepoPicker } from "./RepoPicker";
 import { AddToProjectMenu } from "./AddToProjectMenu";
 import { SelectionBar } from "./SelectionBar";
+import { approvableSelection } from "./approveSelection";
 import { GitHubRowButton, StarButton } from "./StarButton";
 import { ProjectInfo } from "./JiraChips";
 import { isTypingTarget, wantsRowEnter } from "./keys";
@@ -448,6 +449,11 @@ export function PrList({
   const active = useMemo(() => visibleSelection(selected, ids), [selected, ids]);
   const activeIds = bulkIds(active);
   const activeKey = activeIds.join(",");
+  // Approve covers only the selected PRs the viewer did not write; none left hides it.
+  const approveIds = useMemo(
+    () => approvableSelection(activeIds, new Map(flat.map((item) => [item.row.id, item.row])), viewerLogin),
+    [activeIds, flat, viewerLogin],
+  );
   useEffect(() => {
     onSelectionChange?.(activeKey === "" ? [] : activeKey.split(",").map(Number));
   }, [activeKey, onSelectionChange]);
@@ -1182,11 +1188,11 @@ export function PrList({
               : undefined
           }
           onApprove={
-            onApprovePullRequests
+            onApprovePullRequests && approveIds.length > 0
               ? () => {
                   const byId = new Map(flat.map((item) => [item.row.id, item.row]));
                   onApprovePullRequests(
-                    activeIds.map((id) => {
+                    approveIds.map((id) => {
                       const row = byId.get(id);
                       return row
                         ? { id: row.id, repo: row.repo, number: row.number, title: row.title }
