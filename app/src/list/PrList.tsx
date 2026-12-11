@@ -4,6 +4,7 @@ import type { StackPlace } from "./stack";
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CommentIcon, DraftIcon, FunnelIcon, MoreIcon, SlackLogo, StackIcon } from "../icons";
 import { SearchField } from "./SearchField";
 import { Tooltip } from "../Tooltip";
+import { ListPlaceholder, RefreshViewButton, SearchingPill } from "./SearchingPill";
 import { ReviewerAvatars } from "./ReviewerAvatars";
 import { NextActionBadge } from "./NextActionBadge";
 import { QuickFilters } from "./QuickFilters";
@@ -177,8 +178,14 @@ interface Props {
   githubAnyState?: boolean;
   /** A plain sentence when GitHub rejected the query. */
   githubError?: string;
-  /** The query is in flight. */
+  /** The query is in flight. Cached rows stay on screen meanwhile. */
   githubSearching?: boolean;
+  /** An earlier answer for this view is on screen, so there is nothing to wait for. */
+  githubCached?: boolean;
+  /** Runs this view's own search again (not the sync). Null when the view has none. */
+  onRefreshView?: (() => void) | null;
+  /** That search is running. */
+  refreshingView?: boolean;
   /** Fetches the next page of the GitHub query. */
   githubMore?: (() => void) | null;
   /** Opens Settings, from the "no open PRs" empty state. */
@@ -286,6 +293,9 @@ export function PrList({
   githubAnyState = false,
   githubError = "",
   githubSearching = false,
+  githubCached = false,
+  onRefreshView = null,
+  refreshingView = false,
   githubMore = null,
   actionsRef,
   onOpenSettings,
@@ -781,7 +791,7 @@ export function PrList({
   return (
     <ClockProvider now={now}>
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="px-4 py-3">
+      <header className="flex items-start justify-between gap-2 px-4 py-3">
         <div className="min-w-0">
           {currentProject !== null && editing?.id === currentProject && editing.where === "title" ? (
             <RenameField
@@ -820,6 +830,7 @@ export function PrList({
             {openLimitHint && <span className="text-amber-200/80"> · {openLimitHint}</span>}
           </p>
         </div>
+        <RefreshViewButton onRefresh={onRefreshView} running={refreshingView || githubSearching} />
       </header>
       {/* Controls share one row while they fit. On a narrow list (detail panel open, or the
           window at its minimum) the row wraps instead of overlapping: the search keeps 8rem,
@@ -853,7 +864,7 @@ export function PrList({
             <SearchField
               value={field}
               onChange={setSearch}
-              searching={searching || githubSearching}
+              searching={searching}
               inputRef={searchRef}
               teams={page?.teams.map((team) => team.slug) ?? []}
               assignees={page?.assignees.map((person) => person.login) ?? []}
@@ -919,6 +930,7 @@ export function PrList({
         role="region"
         onScroll={onListScroll}
       >
+        {githubSearching && <SearchingPill />}
         {!page && list.error && (
           <div role="alert" className="px-3 py-6 text-sm">
             <p className="font-medium text-rose-200">Could not load your pull requests.</p>
@@ -1103,14 +1115,10 @@ export function PrList({
           </div>
         )}
         <div ref={sentinelRef} data-testid="list-sentinel" aria-hidden="true" className="h-px" />
-        {page && !list.pending && !showSections && (
+        {page && !list.pending && !showSections && !githubSearching && (
           <ViewEmptyState kind={viewEmpty.kind} onOpenSettings={onOpenSettings} />
         )}
-        {githubSearching && sections.length === 0 && (
-          <p role="status" className="px-3 py-6 text-sm text-slate-400">
-            Searching GitHub…
-          </p>
-        )}
+        {githubSearching && !githubCached && flat.length === 0 && <ListPlaceholder />}
         {page && !list.pending && debouncedLink?.exact && sections.length === 0 && !githubSearching && (
           <p role="status" className="px-3 py-6 text-sm text-slate-400">
             {linkNote ?? `Opening ${debouncedLink.link.owner}/${debouncedLink.link.name}#${debouncedLink.link.number}…`}

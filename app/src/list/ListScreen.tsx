@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Api, Bootstrap, ListRow, PrDetail, PrOverview, ProjectDto, RemoteReviewFilter, ReplacedLinkDto } from "../api";
+import { GithubResultCache } from "./githubResultCache";
 import { CloseDialog, type CloseTarget } from "../detail/CloseDialog";
 import { ApproveDialog, type ApproveTargetRow } from "./ApproveDialog";
 import { MergeQueueDialog } from "../detail/MergeQueueDialog";
@@ -121,12 +122,22 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   // The last sync revision the list was read at: re-read only when it moves,
   // so a sync that changed nothing costs no list query (§6).
   const revision = useRef(boot.sync.revision);
-  const noteRevision = useCallback((next: number) => {
-    if (next !== revision.current) {
-      revision.current = next;
-      setVersion((value) => value + 1);
-    }
-  }, []);
+  // Each view's GitHub search result, so switching back shows it at once (§6).
+  // The window is keyed by profile (App remounts it per profile), and the keys
+  // carry the profile and account too.
+  const [githubCache] = useState(() => new GithubResultCache());
+  const activeProfile = boot.profiles?.find((profile) => profile.active)?.id ?? "default";
+  const noteRevision = useCallback(
+    (next: number) => {
+      if (next !== revision.current) {
+        revision.current = next;
+        // New sync data: lists stay on screen, and are asked for again on the next visit.
+        githubCache.markAllStale();
+        setVersion((value) => value + 1);
+      }
+    },
+    [githubCache],
+  );
   const [detail, setDetail] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [sla, setSla] = useState<ReviewSla>(DEFAULT_REVIEW_SLA);
@@ -365,28 +376,32 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   const githubText = toolbarGithub !== "" ? toolbarGithub : ruleGithub;
   const viewTitles = Object.fromEntries(catalog.map((item) => [item.key, item.name]));
   const githubKey = `${viewKey}\0${githubText}\0${view.filters.repos.join("\n")}`;
+  const cacheKey = GithubResultCache.key(activeProfile, boot.github_login ?? "", viewKey, githubText, view.filters.repos);
   const [githubLimit, setGithubLimit] = useState(GITHUB_QUERY_PAGE);
   const [githubLimitKey, setGithubLimitKey] = useState(githubKey);
   if (githubLimitKey !== githubKey) {
     setGithubLimitKey(githubKey);
-    setGithubLimit(GITHUB_QUERY_PAGE);
+    // A view that was loaded further than one page comes back as far as it was.
+    setGithubLimit(Math.max(GITHUB_QUERY_PAGE, githubCache.get(cacheKey)?.limit ?? 0));
   }
-  const [githubResult, setGithubResult] = useState<{
-    key: string;
-    limit: number;
-    ids: number[];
-    total: number;
-    openOnly: boolean;
-    error: string;
-  } | null>(null);
+  // The visit whose search last finished, and how often "Refresh this view" was used.
+  const [githubDone, setGithubDone] = useState<object | null>(null);
+  const [viewRefreshes, setViewRefreshes] = useState(0);
+  const githubToken = `${cacheKey}\0${githubLimit}\0${viewRefreshes}`;
   const githubActive = githubText !== "" && Boolean(api.searchGithubQuery);
-  const githubShown = githubResult?.key === githubKey ? githubResult : null;
-  const githubSettled = githubShown !== null && githubShown.limit === githubLimit;
+  // Decided once per visit (a new object each time the token changes, so a
+  // finished search never counts for a later visit to the same view): a
+  // search that is current is not asked again.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const githubVisit = useMemo(() => ({ current: githubCache.isFresh(cacheKey, githubLimit, Date.now()) }), [githubCache, githubToken]);
+  const githubCurrent = githubVisit.current;
+  const githubEntry = githubActive ? (githubCache.get(cacheKey) ?? null) : null;
+  const githubSettled = githubCurrent || githubDone === githubVisit;
   const githubSearching = githubActive && !githubSettled;
-  const githubError = githubSettled ? (githubShown?.error ?? "") : "";
-  const githubIds = githubActive ? (githubShown?.ids ?? []) : null;
-  const githubOpenOnly = githubShown?.openOnly ?? null;
-  const githubTotal = githubShown?.total ?? 0;
+  const githubError = githubSettled ? (githubEntry?.error ?? "") : "";
+  const githubIds = githubActive ? (githubEntry?.ids ?? []) : null;
+  const githubOpenOnly = githubEntry?.openOnly ?? null;
+  const githubTotal = githubEntry?.total ?? 0;
   const needsOrgs = orgs.length === 0 && !personal;
 
   useEffect(() => {
@@ -505,11 +520,14 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   };
   useEffect(() => {
     const search = api.searchGithubQuery;
-    if (githubText === "" || !search) {
+    if (githubText === "" || !search || githubCurrent) {
       return;
     }
     const searched = searchMeta.current;
     let cancel = false;
+    // A view that was searched before shows its list and asks again at once;
+    // only new text waits for the typing to stop.
+    const wait = githubCache.get(cacheKey) ? 0 : GITHUB_QUERY_DEBOUNCE_MS;
     const timer = window.setTimeout(() => {
       const offsetMinutes = -new Date().getTimezoneOffset();
       void search(githubText, [...view.filters.repos], offsetMinutes, githubLimit).then(
@@ -517,14 +535,8 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
           if (cancel) {
             return;
           }
-          setGithubResult({
-            key: githubKey,
-            limit: githubLimit,
-            ids: result.ok ? result.ids : [],
-            total: result.ok ? result.total : 0,
-            openOnly: result.ok ? result.openOnly : true,
-            error: result.ok ? "" : result.message,
-          });
+          githubCache.store(cacheKey, result, githubLimit, Date.now());
+          setGithubDone(githubVisit);
           if (searched.forView) {
             setRemotes((current) => ({
               ...current,
@@ -545,14 +557,8 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
           if (cancel) {
             return;
           }
-          setGithubResult({
-            key: githubKey,
-            limit: githubLimit,
-            ids: [],
-            total: 0,
-            openOnly: true,
-            error: errorMessage(err),
-          });
+          githubCache.store(cacheKey, { ok: false, message: errorMessage(err), ids: [], total: 0, openOnly: true }, githubLimit, Date.now());
+          setGithubDone(githubVisit);
           if (searched.forView) {
             setRemotes((current) => ({
               ...current,
@@ -561,12 +567,25 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
           }
         },
       );
-    }, GITHUB_QUERY_DEBOUNCE_MS);
+    }, wait);
     return () => {
       cancel = true;
       window.clearTimeout(timer);
     };
-  }, [api, githubKey, githubLimit, githubText, view.filters.repos]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, githubCache, githubToken, githubVisit, githubCurrent, githubText, view.filters.repos]);
+  // "Refresh this view" runs only this view's own GitHub search again (§6), not the sync.
+  const reviewFilterLoading = viewKey === "to_review" && sync.reviews?.filtered?.state === "loading";
+  const viewRefreshable = githubText !== "" ? githubActive : viewKey === "to_review" && remoteKey !== null && Boolean(api.filterReviews);
+  const viewRefreshing = githubText !== "" ? githubSearching : reviewFilterLoading;
+  const refreshView = useCallback(() => {
+    if (githubText !== "") {
+      githubCache.markStale(cacheKey);
+      setViewRefreshes((value) => value + 1);
+      return;
+    }
+    filterReviews(false);
+  }, [githubText, githubCache, cacheKey, filterReviews]);
   const reviews = reviewsFor(sync.reviews, remoteKey);
   const loadMore = reviews?.filtered ? () => filterReviews(true) : loadMoreReviews;
 
@@ -904,6 +923,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
 
   function changeDraft(id: number, draft: boolean | null | "saved") {
     if (draft === "saved") {
+      githubCache.markAllStale();
       setDraftPatches((current) => (current[id] ? { ...current, [id]: { ...current[id], until: version + 1 } } : current));
       void reload();
       return;
@@ -940,6 +960,8 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
     if (ids.length === 0) {
       return;
     }
+    // Merged or closed here: other views' searches may no longer match.
+    githubCache.markAllStale();
     if ((githubText !== "" && !listHidesClosed(githubOpenOnly)) || ruleInfo.showsFinished) {
       void reload();
       return;
@@ -1033,6 +1055,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
 
   async function refresh(full = false) {
     setError(null);
+    githubCache.markAllStale();
     setSync({ ...sync, phase: "syncing", message: "Syncing…" });
     try {
       const hint = { view_key: viewKey, query: sidebarQuery, pr_ids: shownIds.current };
@@ -1443,14 +1466,23 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                   api={api}
                   boot={boot}
                   onOrgsSaved={async (nextOrgs, nextPersonal) => {
+                    githubCache.clear();
                     setOrgs(nextOrgs);
                     setPersonal(nextPersonal);
                     await refresh();
                   }}
                   onMentionsChange={(scope) => onBoot({ ...boot, slack_mentions: scope })}
                   onWorkspacesChange={(workspaces) => onBoot({ ...boot, slack_workspaces: workspaces })}
-                  onReconnectGithub={onRerunSetup}
+                  onReconnectGithub={
+                    onRerunSetup
+                      ? () => {
+                          githubCache.clear();
+                          onRerunSetup();
+                        }
+                      : undefined
+                  }
                   onGithubDisconnected={async () => {
+                    githubCache.clear();
                     onBoot(await api.bootstrap());
                     onRerunSetup?.();
                   }}
@@ -1496,6 +1528,9 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                 githubAnyState={githubOpenOnly === false}
                 githubError={githubError}
                 githubSearching={githubSearching}
+                githubCached={githubEntry !== null}
+                onRefreshView={viewRefreshable ? refreshView : null}
+                refreshingView={viewRefreshing}
                 githubMore={
                   githubText !== "" &&
                   githubError === "" &&
