@@ -11,6 +11,8 @@ mod item_cache;
 mod listing;
 mod live;
 mod logging;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod macos_notifications;
 mod mapping_file;
 mod mcp;
 mod parallel;

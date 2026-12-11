@@ -51,3 +51,22 @@ pr-nexus-core = { path = "../../crates/pr-nexus-core", features = ["test-support
 tempfile = "3"
 # An MCP client that answers elicitation, for the end-to-end approval test.
 rmcp = { version = "3.9.0", default-features = false, features = ["client", "elicitation", "reqwest", "transport-streamable-http-client-reqwest"] }
+
+# Native notification clicks on macOS (src/macos_notifications.rs). Versions
+# match what Tauri already pulls in.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+  "std",
+  "bitflags",
+  "block2",
+  "UNNotification",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+] }
