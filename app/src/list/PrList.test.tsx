@@ -78,6 +78,10 @@ function Harness({
   initialView,
   githubIds = null,
   githubAnyState = false,
+  githubSearching = false,
+  githubCached = false,
+  onRefreshView = null,
+  refreshingView = false,
   wipLimit = null,
   onCopyStandup,
   viewerLogin,
@@ -107,6 +111,10 @@ function Harness({
   initialView?: SavedView;
   githubIds?: number[] | null;
   githubAnyState?: boolean;
+  githubSearching?: boolean;
+  githubCached?: boolean;
+  onRefreshView?: (() => void) | null;
+  refreshingView?: boolean;
   wipLimit?: number | null;
   onCopyStandup?: () => void;
   viewerLogin?: string;
@@ -144,6 +152,10 @@ function Harness({
       githubError={githubError}
       githubIds={githubIds}
       githubAnyState={githubAnyState}
+      githubSearching={githubSearching}
+      githubCached={githubCached}
+      onRefreshView={onRefreshView}
+      refreshingView={refreshingView}
       wipLimit={wipLimit}
       onCopyStandup={onCopyStandup}
       viewerLogin={viewerLogin}
@@ -1281,7 +1293,7 @@ test("with the panel open, rows go compact: wrapped title, status dot and Slack 
   expect(document.querySelector("[data-testid='reviewer-avatars']")).toBeNull();
 });
 
-test("list commands stay in the toolbar, and the header keeps only the title", async () => {
+test("list commands stay in the toolbar, and the header keeps the title and Refresh this view", async () => {
   const { container } = await show(<Harness rows={rows} />);
   const toolbar = screen.getByRole("toolbar", { name: "List toolbar" });
   const inToolbar = within(toolbar);
@@ -1298,7 +1310,69 @@ test("list commands stay in the toolbar, and the header keeps only the title", a
   const header = container.querySelector("header") as HTMLElement;
   expect(within(header).getByRole("heading", { name: "My PRs" })).toBeInTheDocument();
   expect(within(header).queryByRole("textbox")).toBeNull();
-  expect(within(header).queryByRole("button")).toBeNull();
+  expect(within(header).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Refresh this view"]);
+});
+
+test("searching GitHub shows a pill at the top and never the empty state; cached rows stay", async () => {
+  const source = { rows: [] as SearchRow[] };
+  const loadPage = (request: PageRequest) => Promise.resolve(pageFromRows(source.rows, [auth, billing], request));
+  const ui = (version: number, flags: { searching?: boolean; cached?: boolean }) => (
+    <Harness
+      rows={[]}
+      loadPage={loadPage}
+      version={version}
+      githubIds={source.rows.map((item) => item.id)}
+      githubSearching={flags.searching}
+      githubCached={flags.cached}
+    />
+  );
+  const { rerender } = await show(ui(0, { searching: true }));
+  const region = screen.getByRole("region", { name: "Pull requests" });
+  const pill = within(region).getByRole("status");
+  expect(pill).toHaveTextContent("Searching GitHub…");
+  expect(pill.className).toContain("searching-pill");
+  // The pill is the list's first child, so it sits at the top.
+  expect(region.firstElementChild).toContainElement(pill);
+  expect(region.querySelector("[data-list-placeholder]")).not.toBeNull();
+  expect(screen.queryByText(/No open PRs in your tracked orgs/)).toBeNull();
+
+  source.rows = rows;
+  rerender(ui(1, { searching: true, cached: true }));
+  await settle();
+  expect(region.querySelector("[data-list-placeholder]")).toBeNull();
+  expect(within(region).getByRole("status")).toHaveTextContent("Searching GitHub…");
+  expect(screen.getAllByText(rows[0].title).length).toBeGreaterThan(0);
+
+  rerender(ui(1, { cached: true }));
+  await settle();
+  expect(within(region).queryByRole("status")).toBeNull();
+  expect(screen.getAllByText(rows[0].title).length).toBeGreaterThan(0);
+});
+
+test("a view with no cache and nothing found shows the empty state only after the search ends", async () => {
+  const { rerender } = await show(<Harness rows={[]} githubIds={[]} githubSearching />);
+  expect(screen.queryByText(/No open PRs in your tracked orgs/)).toBeNull();
+  rerender(<Harness rows={[]} githubIds={[]} />);
+  await settle();
+  expect(screen.getByText(/No open PRs in your tracked orgs/)).toBeInTheDocument();
+});
+
+test("Refresh this view runs the view's own search, and is disabled while it runs or when the view has none", async () => {
+  const onRefreshView = vi.fn();
+  const { rerender } = await show(<Harness rows={rows} onRefreshView={onRefreshView} />);
+  const button = screen.getByRole("button", { name: "Refresh this view" });
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  expect(onRefreshView).toHaveBeenCalledTimes(1);
+
+  rerender(<Harness rows={rows} onRefreshView={onRefreshView} refreshingView />);
+  await settle();
+  expect(screen.getByRole("button", { name: "Refresh this view" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Refresh this view" })).toHaveAttribute("aria-busy", "true");
+
+  rerender(<Harness rows={rows} onRefreshView={null} />);
+  await settle();
+  expect(screen.getByRole("button", { name: "Refresh this view" })).toBeDisabled();
 });
 
 test("the search field keeps a minimum width and stays with the filter button", async () => {

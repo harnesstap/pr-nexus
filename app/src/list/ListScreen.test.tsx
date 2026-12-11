@@ -648,6 +648,90 @@ test("free text stays on this machine and a qualifier searches GitHub", async ()
   expect(searchGithubQuery).toHaveBeenCalledWith("author:me", [], expect.any(Number), 100);
 });
 
+type Search = { ok: boolean; message: string; ids: number[]; total: number; openOnly: boolean };
+
+function deferredSearch() {
+  const calls: Array<(result: Search) => void> = [];
+  const searchGithubQuery = vi.fn(() => new Promise<Search>((resolve) => calls.push(resolve)));
+  return { searchGithubQuery, calls };
+}
+
+const found = (ids: number[]): Search => ({ ok: true, message: "", ids, total: ids.length, openOnly: true });
+
+test("coming back to a searched view shows its last result at once and does not search again", async () => {
+  const fake = api([], [pr(7, "Add passkeys"), pr(8, "Fix tax rounding")]);
+  const { searchGithubQuery, calls } = deferredSearch();
+  render(<ListScreen api={{ ...fake, searchGithubQuery }} boot={boot} onBoot={() => {}} />);
+  const input = await screen.findByRole("textbox", { name: "Search" });
+  fireEvent.change(input, { target: { value: "author:me" } });
+  await waitFor(() => expect(searchGithubQuery).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+  const region = screen.getByRole("region", { name: "Pull requests" });
+  expect(within(region).getByText("Searching GitHub…")).toBeInTheDocument();
+  expect(screen.queryByText("No open PRs in your tracked orgs")).toBeNull();
+  await act(async () => calls[0](found([7])));
+  expect(await within(region).findByText("Add passkeys")).toBeInTheDocument();
+  expect(within(region).queryByText("Fix tax rounding")).toBeNull();
+  expect(within(region).queryByText("Searching GitHub…")).toBeNull();
+
+  fireEvent.click(await screen.findByRole("button", { name: /To review/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /My PRs/ }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Search" }), { target: { value: "author:me" } });
+  expect(await within(screen.getByRole("region", { name: "Pull requests" })).findByText("Add passkeys")).toBeInTheDocument();
+  expect(screen.queryByText("Searching GitHub…")).toBeNull();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  expect(searchGithubQuery).toHaveBeenCalledTimes(1);
+});
+
+test("Refresh this view searches again while the previous rows stay on screen", async () => {
+  const fake = api([], [pr(7, "Add passkeys"), pr(8, "Fix tax rounding")]);
+  const { searchGithubQuery, calls } = deferredSearch();
+  render(<ListScreen api={{ ...fake, searchGithubQuery }} boot={boot} onBoot={() => {}} />);
+  fireEvent.change(await screen.findByRole("textbox", { name: "Search" }), { target: { value: "author:me" } });
+  await waitFor(() => expect(searchGithubQuery).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+  await act(async () => calls[0](found([7])));
+  const region = screen.getByRole("region", { name: "Pull requests" });
+  await within(region).findByText("Add passkeys");
+
+  const refresh = screen.getByRole("button", { name: "Refresh this view" });
+  expect(refresh).toBeEnabled();
+  fireEvent.click(refresh);
+  await waitFor(() => expect(searchGithubQuery).toHaveBeenCalledTimes(2));
+  expect(within(region).getByText("Searching GitHub…")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Refresh this view" })).toBeDisabled();
+  expect(within(region).getByText("Add passkeys")).toBeInTheDocument();
+
+  await act(async () => calls[1](found([8])));
+  expect(await within(region).findByText("Fix tax rounding")).toBeInTheDocument();
+  expect(within(region).queryByText("Add passkeys")).toBeNull();
+  expect(within(region).queryByText("Searching GitHub…")).toBeNull();
+  expect(screen.getByRole("button", { name: "Refresh this view" })).toBeEnabled();
+});
+
+test("a view with no search of its own has Refresh this view disabled", async () => {
+  render(<ListScreen api={api([], [pr(7, "Add passkeys")])} boot={boot} onBoot={() => {}} />);
+  await screen.findByText("Add passkeys");
+  expect(screen.getByRole("button", { name: "Refresh this view" })).toBeDisabled();
+});
+
+test("a sync makes a cached view search again, with the cached rows still shown", async () => {
+  const fake = api([], [pr(7, "Add passkeys"), pr(8, "Fix tax rounding")]);
+  const { searchGithubQuery, calls } = deferredSearch();
+  render(<ListScreen api={{ ...fake, searchGithubQuery }} boot={boot} onBoot={() => {}} />);
+  const type = async () => fireEvent.change(await screen.findByRole("textbox", { name: "Search" }), { target: { value: "author:me" } });
+  await type();
+  await waitFor(() => expect(searchGithubQuery).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+  await act(async () => calls[0](found([7])));
+  await screen.findByText("Add passkeys");
+
+  fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+  fireEvent.click(await screen.findByRole("button", { name: /To review/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /My PRs/ }));
+  await type();
+  await waitFor(() => expect(searchGithubQuery).toHaveBeenCalledTimes(2));
+  expect(screen.getByText("Add passkeys")).toBeInTheDocument();
+  expect(screen.getByText("Searching GitHub…")).toBeInTheDocument();
+});
+
 test("To review still searches GitHub for free text and does not replace the list", async () => {
   const fake = api([]);
   const searchReviews = vi.fn(() => Promise.resolve(boot.sync));
