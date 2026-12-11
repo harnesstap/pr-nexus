@@ -1,3 +1,0 @@
-kind: Changed
-body: "The selection bar hides Approve when every selected pull request is yours, since GitHub does not let you approve your own PR. With a mixed selection, Approve opens the confirmation with only the pull requests written by others"
-time: 2026-12-11T03:00:00Z
