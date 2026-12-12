@@ -67,6 +67,7 @@ mod tests {
         ("slack_edit.rs", include_str!("slack_edit.rs")),
         ("stats.rs", include_str!("stats.rs")),
         ("templates.rs", include_str!("templates.rs")),
+        ("updater.rs", include_str!("updater.rs")),
     ];
 
     /// `(line, signature)` of every command in `source`, and whether it is async.

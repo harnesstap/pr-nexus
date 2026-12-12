@@ -262,6 +262,27 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   // `--update` scenes set the answer before the app loads.
   check_update: () => (window as { __update?: unknown }).__update ?? null,
+  in_app_update_check: () =>
+    (window as { __inAppUpdate?: unknown }).__inAppUpdate ?? {
+      status: "unavailable",
+      current: "0.1.0",
+      version: null,
+      notes: null,
+      url: null,
+      reason: "Screenshot build",
+    },
+  // `--update` scenes: stop at 48% so the bar stays on the progress state,
+  // or fail the download.
+  install_app_update: (args) => {
+    const channel = args.onProgress as { onmessage?: (value: unknown) => void } | undefined;
+    if ((window as { __installScene?: string }).__installScene === "fail") {
+      return new Promise((_, reject) =>
+        window.setTimeout(() => reject({ kind: "update_failed", message: "Download failed: connection reset by peer" }), 300),
+      );
+    }
+    window.setTimeout(() => channel?.onmessage?.({ phase: "downloading", downloaded: 18_874_368, total: 39_321_600 }), 300);
+    return new Promise(() => undefined);
+  },
   pr_detail: () => (pendingOwners() ? pendingOwnerDetail : detail),
   review_teams: () => {
     const current = pendingOwners() ? pendingOwnerDetail : detail;

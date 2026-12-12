@@ -1,7 +1,9 @@
 //! "Update available" check (§10 D10). Release builds compare the running
 //! version with the latest GitHub release tag; dev builds (debug, built from
 //! source) compare the commit they were built from with the head of `main`.
-//! No auto-updater: the user installs the DMG or pulls and rebuilds.
+//! Release builds that can replace themselves (macOS app, Windows installer,
+//! Linux AppImage) also install the update in place through the Tauri updater
+//! (`in_app_blocker`); the others open the release page.
 
 use serde::{Deserialize, Serialize};
 
@@ -230,9 +232,61 @@ fn check_dev(http: &dyn HttpGet, repo: &str, sha: &str) -> Option<UpdateInfo> {
     })
 }
 
+/// Why this build cannot download and install an update in place, or `None`
+/// when it can. Dev builds pull and rebuild; deb and rpm installs belong to
+/// the package manager, so only the AppImage replaces itself on Linux.
+pub fn in_app_blocker(debug: bool, os: &str, appimage: bool) -> Option<&'static str> {
+    if debug {
+        return Some("This is a development build. Pull and rebuild to update.");
+    }
+    match os {
+        "macos" | "windows" => None,
+        "linux" if appimage => None,
+        "linux" => Some(
+            "In-app updates need the AppImage. Update the deb or rpm package with your package manager.",
+        ),
+        _ => Some("In-app updates are not available on this system."),
+    }
+}
+
+/// The GitHub release page for `version` (with or without a leading `v`).
+pub fn release_page(repo: &str, version: &str) -> String {
+    format!(
+        "https://github.com/{repo}/releases/tag/v{}",
+        version.trim().trim_start_matches('v')
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_packaged_builds_that_can_replace_themselves_update_in_place() {
+        assert_eq!(in_app_blocker(false, "macos", false), None);
+        assert_eq!(in_app_blocker(false, "windows", false), None);
+        assert_eq!(in_app_blocker(false, "linux", true), None);
+        assert!(
+            in_app_blocker(false, "linux", false).is_some_and(|reason| reason.contains("AppImage"))
+        );
+        assert!(
+            in_app_blocker(true, "macos", false)
+                .is_some_and(|reason| reason.contains("development build"))
+        );
+        assert!(in_app_blocker(false, "freebsd", false).is_some());
+    }
+
+    #[test]
+    fn links_the_release_page() {
+        assert_eq!(
+            release_page("acme/widgets", "v0.8.0"),
+            "https://github.com/acme/widgets/releases/tag/v0.8.0"
+        );
+        assert_eq!(
+            release_page("acme/widgets", "0.8.0"),
+            "https://github.com/acme/widgets/releases/tag/v0.8.0"
+        );
+    }
 
     #[test]
     fn compares_semver_tags() {

@@ -28,6 +28,7 @@ mod slack_link;
 mod state;
 mod stats;
 mod templates;
+mod updater;
 
 use std::sync::Arc;
 
@@ -39,6 +40,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::PendingUpdate::default())
         // Remembers size, position and maximized state; VISIBLE stays with the config.
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -186,6 +189,8 @@ pub fn run() {
             preferences::export_mapping,
             preferences::app_info,
             preferences::check_update,
+            updater::in_app_update_check,
+            updater::install_app_update,
             commands::slack_manifest_url,
             commands::import_mapping,
             mapping_file::read_mapping_file,

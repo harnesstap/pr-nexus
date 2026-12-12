@@ -163,9 +163,14 @@ jobs:
         working-directory: app
         run: bun install --frozen-lockfile
 
+      # tauri.updater.conf.json turns on createUpdaterArtifacts; the signing
+      # key is a secret, so local and PR builds leave it off.
       - name: Build macOS app and DMG
         working-directory: app
-        run: bun run tauri build --bundles app,dmg
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: bun run tauri build --bundles app,dmg --config src-tauri/tauri.updater.conf.json
 
       # Dormant until APPLE_CERTIFICATE is configured. v1 does not sign with a
       # Developer ID; filling this step in later should not restructure the job.
@@ -222,7 +227,26 @@ jobs:
           if [ -f "$KC" ]; then security delete-keychain "$KC" || true; fi
           rm -f "$RUNNER_TEMP/selfsign.p12"
 
-      - name: Upload DMG
+      # The reseal changed the app after Tauri packed it, so pack the signed app
+      # again for the in-app updater and sign the archive (version-bound).
+      - name: Updater archive from the resealed app
+        working-directory: app
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          macos="${CARGO_TARGET_DIR}/release/bundle/macos"
+          archive="PR-Nexus_${version}_aarch64.app.tar.gz"
+          rm -f "$macos/PR Nexus.app.tar.gz" "$macos/PR Nexus.app.tar.gz.sig"
+          COPYFILE_DISABLE=1 tar -czf "$macos/$archive" -C "$macos" "PR Nexus.app"
+          bun run tauri signer sign --app-version "$version" "$macos/$archive"
+          test -s "$macos/$archive.sig"
+          ls -l "$macos"
+
+      - name: Upload DMG and updater archive
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -245,6 +269,12 @@ jobs:
             fi
             assets+=("$stable")
           done
+          updater=("${CARGO_TARGET_DIR}/release/bundle/macos/"PR-Nexus_*_aarch64.app.tar.gz{,.sig})
+          if [ ${#updater[@]} -ne 2 ]; then
+            echo "Missing updater archive or signature." >&2
+            exit 1
+          fi
+          assets+=("${updater[@]}")
           gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           echo "Uploaded ${assets[*]} to $TAG"
 
@@ -407,7 +437,10 @@ jobs:
 
       - name: Build AppImage, deb and rpm
         working-directory: app
-        run: bun run tauri build --bundles appimage,deb,rpm
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: bun run tauri build --bundles appimage,deb,rpm --config src-tauri/tauri.updater.conf.json
 
       - name: Stable asset names
         id: assets
@@ -416,7 +449,8 @@ jobs:
           shopt -s nullglob
           out="$RUNNER_TEMP/assets"
           mkdir -p "$out"
-          for file in "$CARGO_TARGET_DIR"/release/bundle/{appimage/*.AppImage,deb/*.deb,rpm/*.rpm}; do
+          # The AppImage .sig is what the in-app updater checks on Linux.
+          for file in "$CARGO_TARGET_DIR"/release/bundle/{appimage/*.AppImage,appimage/*.AppImage.sig,deb/*.deb,rpm/*.rpm}; do
             cp "$file" "$out/$(basename "$file" | tr ' ' '-')"
           done
           ls -l "$out"
@@ -483,7 +517,10 @@ jobs:
 
       - name: Build NSIS and MSI installers
         working-directory: app
-        run: bun run tauri build --bundles nsis,msi
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: bun run tauri build --bundles nsis,msi --config src-tauri/tauri.updater.conf.json
 
       - name: Stable asset names
         id: assets
@@ -492,7 +529,8 @@ jobs:
           shopt -s nullglob
           out="$RUNNER_TEMP/assets"
           mkdir -p "$out"
-          for file in "$CARGO_TARGET_DIR"/release/bundle/{nsis/*-setup.exe,msi/*.msi}; do
+          # The installers' .sig files are what the in-app updater checks on Windows.
+          for file in "$CARGO_TARGET_DIR"/release/bundle/{nsis/*-setup.exe,nsis/*-setup.exe.sig,msi/*.msi,msi/*.msi.sig}; do
             cp "$file" "$out/$(basename "$file" | tr ' ' '-')"
           done
           ls -l "$out"
@@ -548,6 +586,13 @@ jobs:
           done
           (cd "$dl" && sha256sum "${expected[@]}" > SHA256SUMS && cat SHA256SUMS)
           gh release upload "$TAG" "$dl/SHA256SUMS" --clobber --repo "$GITHUB_REPOSITORY"
+          # latest.json for the in-app updater, uploaded before the release
+          # becomes latest so releases/latest/download/latest.json never 404s.
+          jq -r '.body // ""' <<<"$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body)" > "$dl/notes.md"
+          bash scripts/render-updater-manifest.sh "${TAG#v}" "$dl" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" "$dl/notes.md" > "$dl/latest.json"
+          cat "$dl/latest.json"
+          gh release upload "$TAG" "$dl/latest.json" --clobber --repo "$GITHUB_REPOSITORY"
           if [ "$(jq -r .isDraft <<<"$INFO")" != "true" ]; then
             echo "Release $TAG is already published."
             exit 0

@@ -30,8 +30,8 @@
 // `--team-collision-before <dir>` uses the collapsed list-sync shape (one option).
 // `--people-filters <dir>` saves the reviewer-team and assignee menus, then
 // the list after those menus write qualifiers into the search field.
-// `--update <dir>` saves the sidebar's update indicator (update-*.png): none,
-// the icon for a newer release, and its popover for a release and a dev build.
+// `--update <dir>` saves the update bar (update-*.png): none, a signed update,
+// What's new, downloading at 48%, a failed install, Open release, and a dev build.
 // `--merge-queue <dir>` saves the merge queue preview (merge-queue-*.png):
 // the list, the add confirmation, the bulk dialog, and a narrow list.
 // `--views <dir>` saves custom views (views-*.png): the sidebar at rest,
@@ -353,57 +353,62 @@ const UPDATES = {
   },
 };
 
-/** One page per variant: the update answer is read once at startup. */
+/**
+ * One page per variant of the update bar. The answers are set before the app
+ * loads; the bar appears after the startup delay. `inApp` is the signed
+ * in-app update (null: unavailable), `install` what "Update & restart" does:
+ * `progress` stops at 48%, `fail` rejects.
+ */
 async function updateShots(browser, dir) {
   mkdirSync(dir, { recursive: true });
+  const IN_APP = {
+    status: "available",
+    current: "0.1.0",
+    version: "0.2.0",
+    notes: "### Added\n- In-app updates with a progress bar\n\n### Fixed\n- The list keeps its scroll position after a sync",
+    url: UPDATES.release.url,
+    reason: null,
+  };
   const scenes = [
-    ["none", null, false],
-    ["available", UPDATES.release, false],
-    ["popover-release", UPDATES.release, true],
-    ["popover-dev", UPDATES.dev, true],
-    ["aligned", UPDATES.release, null],
+    ["none", null, null, null],
+    ["available", UPDATES.release, IN_APP, null],
+    ["whats-new", UPDATES.release, IN_APP, "notes"],
+    ["downloading", UPDATES.release, IN_APP, "progress"],
+    ["error", UPDATES.release, IN_APP, "fail"],
+    ["open-release", UPDATES.release, null, null],
+    ["dev", UPDATES.dev, null, "details"],
   ];
-  for (const [name, update, open] of scenes) {
+  for (const [name, update, inApp, action] of scenes) {
     const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
-    await page.addInitScript((value) => {
-      globalThis.__update = value;
-    }, update);
+    page.on("pageerror", (err) => console.error("page error:", err.message));
+    await page.addInitScript(
+      ([value, signed, install]) => {
+        globalThis.__update = value;
+        globalThis.__inAppUpdate = signed;
+        globalThis.__installScene = install;
+      },
+      [update, inApp, action === "fail" ? "fail" : "progress"],
+    );
     await page.goto(url);
     await page.getByRole("group", { name: "Quick filters" }).waitFor();
     if (update) {
-      const icon = page.getByRole("button", { name: /update details$/ });
-      await icon.waitFor();
-      if (open) {
-        await icon.click();
-        await page.getByRole("dialog", { name: "Update available" }).waitFor();
-      } else if (open === false) {
-        await icon.hover();
-        await page.waitForTimeout(800);
+      const banner = page.getByRole("region", { name: "Update" });
+      await banner.waitFor({ timeout: 15_000 });
+      if (action === "notes" || action === "details") {
+        await banner.getByRole("button", { name: action === "notes" ? "What's new" : "Details" }).click();
+        await page.getByRole("dialog").waitFor();
+      } else if (action === "progress") {
+        await banner.getByRole("button", { name: "Update & restart" }).click();
+        await banner.getByText("48%").waitFor();
+      } else if (action === "fail") {
+        await banner.getByRole("button", { name: "Update & restart" }).click();
+        await banner.getByRole("alert").waitFor();
       }
+    } else {
+      await page.waitForTimeout(5_000);
     }
     await page.waitForTimeout(300);
-    if (open === null) {
-      // Footer close-up: report both trailing icons' centres so drift shows up as numbers.
-      const centre = async (locator) => {
-        const box = await locator.locator("svg").boundingBox();
-        return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
-      };
-      const up = await centre(page.getByRole("button", { name: /update details$/ }));
-      const sync = await centre(page.getByRole("button", { name: "Refresh" }));
-      console.log(`update icon centre x=${up.x} box=${JSON.stringify(up.box)}`);
-      console.log(`sync icon centre x=${sync.x} box=${JSON.stringify(sync.box)}`);
-      const footer = await page.locator("aside footer").first().boundingBox();
-      await page.screenshot({ path: resolve(dir, `update-${name}-sidebar.png`), clip: footer });
-      await page.close();
-      continue;
-    }
     await page.screenshot({ path: resolve(dir, `update-${name}.png`) });
-    const aside = await page.locator("aside").first().boundingBox();
-    if (aside) {
-      const height = 360;
-      const clip = { x: aside.x, y: aside.y + aside.height - height, width: Math.min(aside.width + 140, width), height };
-      await page.screenshot({ path: resolve(dir, `update-${name}-sidebar.png`), clip });
-    }
     await page.close();
     console.log(`wrote update-${name}.png`);
   }
