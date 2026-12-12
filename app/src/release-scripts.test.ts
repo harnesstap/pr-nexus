@@ -16,6 +16,7 @@ const stampScript = join(repoRoot, "scripts", "stamp-release-version.sh");
 const assetsScript = join(repoRoot, "scripts", "check-release-assets.sh");
 const planScript = join(repoRoot, "scripts", "tag-release-plan.sh");
 const caskScript = join(repoRoot, "scripts", "render-homebrew-cask.sh");
+const manifestScript = join(repoRoot, "scripts", "render-updater-manifest.sh");
 const dirs: string[] = [];
 
 /**
@@ -304,6 +305,88 @@ test("release asset check requires every platform installer", async () => {
   await expect(execFileAsync("/bin/bash", [assetsScript, "0.1.0", "PR-Nexus_0.1.0_aarch64.dmg"], { env: cleanEnv() })).rejects.toThrow(
     /missing PR-Nexus_0.1.0_x64_en-US.msi/,
   );
+});
+
+test("release asset check requires the signed in-app updater artifacts", async () => {
+  const listed = (await execFileAsync("/bin/bash", [assetsScript, "--list", "0.1.0"], { env: cleanEnv() })).stdout.trim().split("\n");
+  expect(listed).toEqual(
+    expect.arrayContaining([
+      "PR-Nexus_0.1.0_aarch64.app.tar.gz",
+      "PR-Nexus_0.1.0_aarch64.app.tar.gz.sig",
+      "PR-Nexus_0.1.0_amd64.AppImage.sig",
+      "PR-Nexus_0.1.0_aarch64.AppImage.sig",
+      "PR-Nexus_0.1.0_x64-setup.exe.sig",
+      "PR-Nexus_0.1.0_x64_en-US.msi.sig",
+    ]),
+  );
+  const withoutSig = listed.filter((name) => name !== "PR-Nexus_0.1.0_x64-setup.exe.sig");
+  await expect(execFileAsync("/bin/bash", [assetsScript, "0.1.0", ...withoutSig], { env: cleanEnv() })).rejects.toThrow(
+    /missing PR-Nexus_0.1.0_x64-setup.exe.sig/,
+  );
+});
+
+test("latest.json lists every updater platform with its signature and URL", async () => {
+  const dir = await tempDir("pr-nexus-updater-");
+  const signed = [
+    "PR-Nexus_0.8.0_aarch64.app.tar.gz",
+    "PR-Nexus_0.8.0_amd64.AppImage",
+    "PR-Nexus_0.8.0_aarch64.AppImage",
+    "PR-Nexus_0.8.0_x64-setup.exe",
+    "PR-Nexus_0.8.0_x64_en-US.msi",
+  ];
+  for (const name of signed) {
+    await writeFile(join(dir, `${name}.sig`), `sig-of-${name}\n`);
+  }
+  await writeFile(join(dir, "notes.md"), "### Added\n- In-app updates");
+  const base = "https://github.com/acme/widgets/releases/download/v0.8.0";
+  const { stdout } = await execFileAsync("/bin/bash", [manifestScript, "v0.8.0", dir, base, join(dir, "notes.md")], {
+    env: { ...cleanEnv(), UPDATER_PUB_DATE: "2026-12-01T10:00:00Z" },
+  });
+  const manifest = JSON.parse(stdout) as { version: string; notes: string; pub_date: string; platforms: Record<string, { signature: string; url: string }> };
+  expect(manifest.version).toBe("0.8.0");
+  expect(manifest.notes).toBe("### Added\n- In-app updates");
+  expect(manifest.pub_date).toBe("2026-12-01T10:00:00Z");
+  expect(Object.keys(manifest.platforms).sort()).toEqual([
+    "darwin-aarch64",
+    "darwin-aarch64-app",
+    "linux-aarch64",
+    "linux-aarch64-appimage",
+    "linux-x86_64",
+    "linux-x86_64-appimage",
+    "windows-x86_64",
+    "windows-x86_64-msi",
+    "windows-x86_64-nsis",
+  ]);
+  expect(manifest.platforms["darwin-aarch64"]).toEqual({
+    signature: "sig-of-PR-Nexus_0.8.0_aarch64.app.tar.gz",
+    url: `${base}/PR-Nexus_0.8.0_aarch64.app.tar.gz`,
+  });
+  expect(manifest.platforms["linux-x86_64"].url).toBe(`${base}/PR-Nexus_0.8.0_amd64.AppImage`);
+  expect(manifest.platforms["linux-aarch64"].url).toBe(`${base}/PR-Nexus_0.8.0_aarch64.AppImage`);
+  expect(manifest.platforms["windows-x86_64"].url).toBe(`${base}/PR-Nexus_0.8.0_x64-setup.exe`);
+  expect(manifest.platforms["windows-x86_64-msi"].url).toBe(`${base}/PR-Nexus_0.8.0_x64_en-US.msi`);
+
+  await rm(join(dir, "PR-Nexus_0.8.0_x64_en-US.msi.sig"));
+  await expect(execFileAsync("/bin/bash", [manifestScript, "0.8.0", dir, base], { env: cleanEnv() })).rejects.toThrow(/missing signature/);
+});
+
+test("the updater config points at latest.json and only release builds make updater artifacts", async () => {
+  const conf = JSON.parse(await readFile(join(repoRoot, "app", "src-tauri", "tauri.conf.json"), "utf8")) as {
+    bundle: { createUpdaterArtifacts?: boolean };
+    plugins: { updater: { pubkey: string; endpoints: string[] } };
+  };
+  expect(conf.plugins.updater.endpoints).toEqual(["https://github.com/harnesstap/pr-nexus/releases/latest/download/latest.json"]);
+  expect(Buffer.from(conf.plugins.updater.pubkey, "base64").toString("utf8")).toMatch(/^untrusted comment: minisign public key/);
+  // Local and PR builds have no signing key; release.yml adds the override.
+  expect(conf.bundle.createUpdaterArtifacts ?? false).toBe(false);
+  const release = JSON.parse(await readFile(join(repoRoot, "app", "src-tauri", "tauri.updater.conf.json"), "utf8")) as {
+    bundle: { createUpdaterArtifacts: boolean };
+  };
+  expect(release.bundle.createUpdaterArtifacts).toBe(true);
+  const workflow = await readFile(join(repoRoot, ".github", "workflows", "release.yml"), "utf8");
+  expect(workflow.match(/--config src-tauri\/tauri\.updater\.conf\.json/g)?.length).toBe(3);
+  expect(workflow).toContain("TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}");
+  expect(workflow).toContain("scripts/render-updater-manifest.sh");
 });
 
 test("release dry run checks the version without calling gh", async () => {

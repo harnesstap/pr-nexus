@@ -29,6 +29,8 @@ tauri = { version = "2.12", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+# In-app updates (src/updater.rs): signed artifacts from GitHub Releases, then restart.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "zip"] }
 tauri-plugin-window-state = "2"
 tracing = "0.1"
 tracing-appender = "0.2"

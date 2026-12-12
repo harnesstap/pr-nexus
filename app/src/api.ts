@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { PageDto, PageRequest } from "./list/paging";
@@ -277,6 +277,24 @@ export interface UpdateInfo {
   /** Dev only: commits on `main` this build lacks. */
   behind_by: number | null;
 }
+
+/**
+ * What the in-app updater (Tauri, signed `latest.json` on GitHub Releases)
+ * says. `unavailable`: this build cannot update in place or the check failed
+ * (`reason`); the UI then offers the release page from `checkUpdate`.
+ */
+export interface InAppUpdate {
+  status: "available" | "none" | "unavailable";
+  current: string;
+  version: string | null;
+  notes: string | null;
+  /** Release page for `version`. */
+  url: string | null;
+  reason: string | null;
+}
+
+/** Progress of "Update & restart". `total` is null when the size is unknown. */
+export type UpdateProgress = { phase: "downloading"; downloaded: number; total: number | null } | { phase: "installing" };
 
 /** `off` (default), `public` channels, or `all` (also private channels and DMs). */
 export type MentionsScope = "off" | "public" | "all";
@@ -1428,6 +1446,13 @@ export interface Api {
   appInfo(): Promise<AppInfo>;
   /** Latest GitHub release when it is newer than this build; null otherwise. */
   checkUpdate(): Promise<UpdateInfo | null>;
+  /** Signed in-app update for this platform. Never rejects for a failed check. */
+  inAppUpdateCheck?(): Promise<InAppUpdate>;
+  /**
+   * Download the update the last check found, install it and restart the app.
+   * Resolves only if the app did not restart; rejects with the failure.
+   */
+  installUpdate?(onProgress: (progress: UpdateProgress) => void): Promise<void>;
   mcpSettings(): Promise<McpView>;
   /** Tools the Agents tab lists, from the server registry. */
   mcpTools(): Promise<McpToolInfo[]>;
@@ -1602,6 +1627,12 @@ export const tauriApi: Api = {
   exportMapping: (mode) => invoke("export_mapping", { mode }),
   appInfo: () => invoke("app_info"),
   checkUpdate: () => invoke("check_update"),
+  inAppUpdateCheck: () => invoke("in_app_update_check"),
+  installUpdate: (onProgress) => {
+    const channel = new Channel<UpdateProgress>();
+    channel.onmessage = onProgress;
+    return invoke("install_app_update", { onProgress: channel });
+  },
   mcpSettings: () => invoke("mcp_settings"),
   mcpTools: () => invoke("mcp_tools"),
   saveMcpSettings: (settings) => invoke("save_mcp_settings", { settings }),

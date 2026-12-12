@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { Api, AppInfo, UpdateInfo } from "../api";
 import { errorMessage } from "../api";
-import { updateSummary } from "../list/UpdateIndicator";
+import { pickOffer, updateSummary, type UpdateOffer } from "../list/UpdateBanner";
+import { downloadPercent, useUpdateInstall } from "../list/useUpdateInstall";
 import { Tooltip } from "../Tooltip";
 
 export type AboutSection = "app" | "keychain" | "setup";
@@ -13,7 +14,10 @@ interface Props {
   section?: AboutSection;
 }
 
-type UpdateState = { phase: "idle" | "checking" | "current" } | { phase: "available"; update: UpdateInfo } | { phase: "error"; message: string };
+type UpdateState =
+  | { phase: "idle" | "checking" | "current" }
+  | { phase: "available"; update: UpdateInfo | null; offer: UpdateOffer }
+  | { phase: "error"; message: string };
 
 /** App & updates, keychain and setup. Changelog is its own section. */
 export function AboutSettings({ api, onRerunSetup, section }: Props) {
@@ -21,6 +25,7 @@ export function AboutSettings({ api, onRerunSetup, section }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateState>({ phase: "idle" });
   const [copied, setCopied] = useState<string | null>(null);
+  const install = useUpdateInstall(api);
 
   useEffect(() => {
     let cancel = false;
@@ -50,9 +55,11 @@ export function AboutSettings({ api, onRerunSetup, section }: Props) {
 
   function checkUpdate() {
     setUpdate({ phase: "checking" });
-    api
-      .checkUpdate()
-      .then((next) => setUpdate(next ? { phase: "available", update: next } : { phase: "current" }))
+    Promise.all([api.inAppUpdateCheck ? api.inAppUpdateCheck().catch(() => null) : Promise.resolve(null), api.checkUpdate()])
+      .then(([inApp, next]) => {
+        const offer = pickOffer(inApp, next);
+        setUpdate(offer ? { phase: "available", update: next, offer } : { phase: "current" });
+      })
       .catch((err: unknown) => setUpdate({ phase: "error", message: errorMessage(err) }));
   }
 
@@ -111,17 +118,40 @@ export function AboutSettings({ api, onRerunSetup, section }: Props) {
             {update.phase === "error" && <span className="text-rose-300">{update.message}</span>}
             {update.phase === "available" && (
               <>
-                {update.update.kind === "dev" ? `${updateSummary(update.update)}.` : `${update.update.version} is available.`}{" "}
-                <a className="text-violet-300 underline" href={update.update.url} target="_blank" rel="noreferrer">
-                  {update.update.kind === "dev" ? "View changes" : "Release notes and download"}
+                {update.offer.kind === "dev" && update.update ? `${updateSummary(update.update)}.` : `${update.offer.version} is available.`}{" "}
+                <a className="text-violet-300 underline" href={update.offer.url} target="_blank" rel="noreferrer">
+                  {update.offer.kind === "dev" ? "View changes" : "Release notes"}
                 </a>
               </>
             )}
           </span>
+          {update.phase === "available" && update.offer.inApp && install.state.phase === "idle" && (
+            <button type="button" className="rounded bg-violet-600 px-3 py-1.5 font-medium text-white hover:bg-violet-500" onClick={install.start}>
+              Update &amp; restart
+            </button>
+          )}
+          {install.state.phase === "downloading" && (
+            <span role="status" className="text-slate-300">
+              Downloading…{(() => {
+                const percent = downloadPercent(install.state.downloaded, install.state.total);
+                return percent === null ? "" : ` ${percent}%`;
+              })()}
+            </span>
+          )}
+          {install.state.phase === "installing" && <span role="status">Installing &amp; restarting…</span>}
+          {install.state.phase === "error" && (
+            <span role="alert" className="text-rose-300">
+              Update failed: {install.state.message}{" "}
+              <button type="button" className="text-violet-300 underline" onClick={install.start}>
+                Retry
+              </button>
+            </span>
+          )}
         </div>
         <p className="mt-2 text-xs text-slate-500">
           PR Nexus asks GitHub for the latest release (or, for a dev build, how far it is behind main) with your token
-          when one is set; it never downloads or installs anything itself.
+          when one is set. Packaged builds on macOS, Windows and the Linux AppImage download the signed update, install it
+          and restart; deb and rpm installs update through the package manager.
         </p>
         {isMac && (
           <div className="mt-3 rounded border border-slate-800 bg-slate-900/60 p-3 text-xs text-slate-300">

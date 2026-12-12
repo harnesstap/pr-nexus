@@ -25,6 +25,8 @@ All your open GitHub pull requests in one desktop app, grouped by project. Ask t
 
 Downloads for macOS (Apple Silicon), Linux (x86_64, arm64) and Windows (x64) are on the [Releases](https://github.com/harnesstap/pr-nexus/releases/latest) page, with a `SHA256SUMS` file. Linux and Windows builds start with v0.1.1. The builds are not notarized or code signed yet, so each OS warns you the first time you open the app (see [Troubleshooting](#troubleshooting)).
 
+**Updates.** When a new version is out, a bar at the top of the app says so. Click **Update & restart** to download, install and restart without leaving the app (macOS, Windows and the Linux AppImage; the update is signature-checked). Deb and rpm installs, and versions up to 0.7.1, use **Open release** or your package manager instead.
+
 ### macOS
 
 ```bash

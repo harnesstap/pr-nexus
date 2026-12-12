@@ -76,7 +76,7 @@ import { setupProblems, type SetupProblem } from "./setupNotices";
 import { SlackSignInBanner, SyncErrorBanner, SyncPopover } from "./SyncBanners";
 import { MappingHint } from "./Banners";
 import { FOOTER_ICON_BUTTON, FOOTER_ROW } from "./sidebarFooter";
-import { UpdateIndicator } from "./UpdateIndicator";
+import { UpdateBanner } from "./UpdateBanner";
 import { AccountMenu } from "./AccountMenu";
 import { showMappingHint } from "./hints";
 import { plainText } from "../textInput";
@@ -1379,7 +1379,6 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                 }}
               />
             </div>
-            <UpdateIndicator api={api} />
           </div>
           <div className={`${FOOTER_ROW} mt-1 justify-between text-xs text-slate-400`}>
             <button
@@ -1412,6 +1411,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
         </footer>
       </aside>
       <main className="relative flex min-w-0 flex-1 flex-col">
+        <UpdateBanner api={api} />
         {mappingHint && viewKey !== "settings" && (
           <MappingHint
             onOpen={() => {
