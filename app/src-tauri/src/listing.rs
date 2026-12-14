@@ -1698,6 +1698,7 @@ mod tests {
                 slack: None,
                 bot_comments: 0,
                 review_wait: None,
+                dismissed_reviews: Vec::new(),
             },
             updated_ms: updated.timestamp_millis(),
             created_ms: updated.timestamp_millis(),

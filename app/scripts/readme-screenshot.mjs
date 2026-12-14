@@ -50,6 +50,9 @@
 // `--error-screen <path>` forces a render throw and saves the error screen to <path>.
 // `--pending-owners <dir>` saves the review dialog when one code-owner team has
 // already approved and another still has to review (pending-owner-channel.png).
+// `--rereview <dir>` saves "Ask to re-review" (rereview-*.png): the list row with
+// a dismissed approval, the detail header, the prefilled DM dialog, and the row
+// once the DM is sent.
 // Uses an installed Chrome; set CHROME_PATH to pick another Chromium binary.
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -106,6 +109,11 @@ const reviewOpenFlag = process.argv.indexOf("--review-open");
 const reviewOpenDir = reviewOpenFlag === -1 ? null : process.argv[reviewOpenFlag + 1];
 if (reviewOpenFlag !== -1 && !reviewOpenDir) {
   throw new Error("--review-open needs an output directory");
+}
+const rereviewFlag = process.argv.indexOf("--rereview");
+const rereviewDir = rereviewFlag === -1 ? null : process.argv[rereviewFlag + 1];
+if (rereviewFlag !== -1 && !rereviewDir) {
+  throw new Error("--rereview needs an output directory");
 }
 const pendingOwnersFlag = process.argv.indexOf("--pending-owners");
 const pendingOwnersDir = pendingOwnersFlag === -1 ? null : process.argv[pendingOwnersFlag + 1];
@@ -673,6 +681,57 @@ async function filterBarShots(browser, dir) {
   await shoot("filter-bar-sort.png", 1440, "author:me sort:created-asc", true);
 }
 
+async function rereviewShots(browser, dir) {
+  mkdirSync(dir, { recursive: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  page.on("pageerror", (err) => console.error("page error:", err.message));
+  await page.addInitScript(() => {
+    globalThis.__rereview = true;
+  });
+  await page.goto(url);
+  await page.getByRole("group", { name: "Quick filters" }).waitFor();
+  const title = "split the payment step into its own route";
+  const rowShot = async (name) => {
+    const row = page.locator("article", { hasText: title }).first();
+    const chip = row.getByRole("button", { name: /dismissed|requested/ });
+    await ((await chip.count()) > 0 ? chip.first() : row).hover();
+    await page.waitForTimeout(600);
+    const box = await row.boundingBox();
+    await page.screenshot({ path: resolve(dir, name), clip: box ? { x: box.x, y: Math.max(0, box.y - 50), width: box.width, height: box.height + 110 } : undefined });
+    console.log(`wrote ${name}`);
+  };
+  await rowShot("rereview-row.png");
+  await page.getByRole("button", { name: rowButton(title) }).first().click();
+  const panel = page.getByTestId("detail-panel");
+  await panel.locator("#pr-detail-title").waitFor();
+  await page.waitForTimeout(500);
+  const header = await panel.locator("header").boundingBox();
+  await page.screenshot({ path: resolve(dir, "rereview-detail.png"), clip: header ?? undefined });
+  console.log("wrote rereview-detail.png");
+  const ask = panel.getByRole("button", { name: "Ask Kim to re-review", exact: true });
+  if ((await ask.count()) === 0) {
+    await page.close();
+    return;
+  }
+  await ask.click();
+  const dialog = page.getByRole("dialog", { name: "Ask Kim to re-review" });
+  await dialog.getByRole("button", { name: /^Kim Lee · / }).first().waitFor();
+  await page.waitForTimeout(300);
+  await dialog.screenshot({ path: resolve(dir, "rereview-dialog-match.png") });
+  console.log("wrote rereview-dialog-match.png");
+  await dialog.getByRole("button", { name: /^Kim Lee · / }).first().click();
+  await dialog.getByTestId("rereview-recipient").waitFor();
+  await page.waitForTimeout(300);
+  await dialog.screenshot({ path: resolve(dir, "rereview-dialog.png") });
+  console.log("wrote rereview-dialog.png");
+  await dialog.getByRole("button", { name: /^Send DM to / }).click();
+  await dialog.waitFor({ state: "detached" });
+  await page.getByTestId("detail-panel").getByRole("button", { name: "Close details" }).click().catch(() => {});
+  await page.getByText("Re-review requested").first().waitFor();
+  await rowShot("rereview-requested.png");
+  await page.close();
+}
+
 async function pendingOwnerShots(browser, dir) {
   mkdirSync(dir, { recursive: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
@@ -790,6 +849,12 @@ try {
   }
   if (settingsNavDir) {
     await settingsNavShots(browser, resolve(settingsNavDir));
+    await browser.close();
+    await vite.close();
+    process.exit(0);
+  }
+  if (rereviewDir) {
+    await rereviewShots(browser, resolve(rereviewDir));
     await browser.close();
     await vite.close();
     process.exit(0);

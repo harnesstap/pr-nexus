@@ -171,8 +171,12 @@ fn read_tools() -> Vec<ToolSpec> {
             title: "Get pull request",
             description: "One pull request by PR Nexus `id` (from `list_prs`, not the GitHub number): the list fields \
                 and statuses, the user's private `note` (empty when none), `starred`, the Slack review request (`slack`: \
-                channel, requested_at, bump_count, permalink; null when none) and `branch` (behind count and update \
-                state; null until the PR was opened once in the app). Reads local data only.",
+                channel, requested_at, bump_count, permalink; null when none), `branch` (behind count and update \
+                state; null until the PR was opened once in the app) and, on the user's own open pull requests, \
+                `dismissed_reviews` (reviewers whose review was dismissed and who have not reviewed since: login, \
+                name, dismissed_at, previous_state, asked_at when the user already asked them in Slack; omitted when \
+                none). To ask one to re-review, find them with `slack_search_users` and DM them with \
+                `slack_send_message` (their user ID as the channel). Reads local data only.",
             capability: Capability::Reads,
             destructive: false,
             idempotent: true,

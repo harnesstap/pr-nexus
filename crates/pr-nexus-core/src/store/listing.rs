@@ -31,6 +31,8 @@ pub struct ListFacts {
     pub failing_checks: HashMap<PrId, Vec<FailingCheck>>,
     /// Review-request timelines from the last status read. Missing means not read yet.
     pub clocks: HashMap<PrId, ReviewClock>,
+    /// Slack re-review asks per pull request (§7.15).
+    pub rereview_asks: HashMap<PrId, Vec<crate::rereview::RereviewAsk>>,
 }
 
 impl Store {
@@ -89,6 +91,7 @@ impl Store {
             facts.merge_queues = super::merge_queue::merge_queues_for(conn, account_id)?;
             facts.failing_checks = super::failing_checks::failing_checks_for(conn, account_id)?;
             facts.clocks = super::review_clock::clocks_for(conn, account_id)?;
+            facts.rereview_asks = super::rereview::asks_for(conn, account_id)?;
             Ok(facts)
         })
     }

@@ -51,9 +51,11 @@ query PullRequestStatus($ids: [ID!]!) {
           ... on RemovedFromMergeQueueEvent { reason }
         }
       }
-      # Newest review requests, ready events, and submitted reviews. `last`
-      # keeps the latest request when the slice is full.
-      reviewClock: timelineItems(last: 40, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, PULL_REQUEST_REVIEW]) {
+      # Newest review requests, ready events, submitted reviews, and review
+      # dismissals (for "Ask to re-review", §7.15). `last` keeps the latest
+      # request when the slice is full. Scalars only: no nested connection,
+      # so the query cost does not change.
+      reviewClock: timelineItems(last: 40, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, PULL_REQUEST_REVIEW, REVIEW_DISMISSED_EVENT]) {
         nodes {
           __typename
           ... on ReviewRequestedEvent {
@@ -73,7 +75,13 @@ query PullRequestStatus($ids: [ID!]!) {
           ... on ReadyForReviewEvent { createdAt }
           ... on PullRequestReview {
             submittedAt
-            author { __typename login }
+            state
+            author { __typename login avatarUrl(size: 64) ... on User { name } }
+          }
+          ... on ReviewDismissedEvent {
+            createdAt
+            previousReviewState
+            review { author { __typename login } }
           }
         }
       }

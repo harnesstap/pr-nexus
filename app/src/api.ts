@@ -696,6 +696,37 @@ export interface ListRow {
    * `at` is a fallback (ready for review, or when the pull request was opened).
    */
   review_wait?: ReviewWait | null;
+  /**
+   * Reviews dismissed and not given again, on the viewer's own open pull
+   * requests (§7.15 "Ask to re-review"). Absent when there are none.
+   */
+  dismissed_reviews?: DismissedReview[];
+}
+
+/** A reviewer whose review was dismissed (for example by a new push) and who has not reviewed since. */
+export interface DismissedReview {
+  login: string;
+  name: string | null;
+  avatar_url: string | null;
+  dismissed_at: string;
+  /** `approved`, `changes_requested`, `commented`, or null when unknown. */
+  previous_state: string | null;
+  /** When the user asked this reviewer to re-review in Slack, after the dismissal. */
+  asked_at: string | null;
+}
+
+/** The Slack member picked for a GitHub login in one workspace. */
+export interface SlackPerson {
+  github_login: string;
+  team_id: string;
+  member_id: string;
+  display_name: string;
+  workspace: string;
+}
+
+export interface RereviewSent {
+  slack: SlackIndicator;
+  person: SlackPerson;
 }
 
 /** A cached review-request time for the signed-in user. */
@@ -1300,6 +1331,11 @@ export interface Api {
    * "Send anyway" click and lets only that through.
    */
   sendReview(prId: number, target: ReviewTarget, teams: string[], note?: string, action?: string, markReady?: boolean, allowPending?: boolean): Promise<SlackIndicator>;
+  /** DMs `target` (a Slack member) asking `login` to re-review; remembers the member for that login (§7.15). */
+  sendRereviewDm(prId: number, login: string, target: ReviewTarget, text: string): Promise<RereviewSent>;
+  /** Slack members saved for a GitHub login, newest first. */
+  slackPeople(login: string): Promise<SlackPerson[]>;
+  forgetSlackPerson(login: string, teamId: string): Promise<void>;
   bulkPreview(request: BulkRequest): Promise<BulkPreview>;
   sendBulk(request: BulkRequest, fingerprints: string[]): Promise<BulkResult>;
   /** Pull requests whose bump is due. Does not post. */
@@ -1530,6 +1566,9 @@ export const tauriApi: Api = {
   slackChannelNames: (channels) => invoke("slack_channel_names", { channels }),
   sendReview: (prId, target, teams, note, action, markReady, allowPending) =>
     invoke("send_review", { prId, target, teams, note: note?.trim() ? note : null, action: action ?? null, markReady: markReady ?? false, allowPending: allowPending ?? false }),
+  sendRereviewDm: (prId, login, target, text) => invoke("send_rereview_dm", { prId, login, target, text }),
+  slackPeople: (login) => invoke("slack_people", { login }),
+  forgetSlackPerson: (login, teamId) => invoke("forget_slack_person", { login, teamId }),
   bulkPreview: (request) => invoke("bulk_preview", { request }),
   sendBulk: (request, fingerprints) => invoke("send_bulk", { request, fingerprints }),
   dueBumps: () => invoke("due_bumps"),

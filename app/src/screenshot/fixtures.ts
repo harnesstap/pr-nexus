@@ -63,7 +63,7 @@ function avatar(letters: string, hue: number): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
-const people: Record<string, PendingReviewer> = {
+export const people: Record<string, PendingReviewer> = {
   sam: { kind: "user", login: "sam", name: "Sam Rivera", avatar_url: avatar("SR", 200) },
   kim: { kind: "user", login: "kim", name: "Kim Lee", avatar_url: avatar("KL", 330) },
   noor: { kind: "user", login: "noor", name: "Noor Haddad", avatar_url: avatar("NH", 140) },
@@ -525,6 +525,7 @@ const directory: TargetMatch[] = [
   { kind: "channel", target: { ...webReviews, channel_id: "C0ACME0005", channel_name: "web" } },
   { kind: "channel", target: { ...webReviews, channel_id: "C0ACME0006", channel_name: "frontend-web" } },
   { kind: "member", target: { ...webReviews, channel_id: "U0ACME0007", channel_name: "Webster Lane" } },
+  { kind: "member", target: { ...webReviews, channel_id: "U0ACME0008", channel_name: "Kim Lee" } },
 ];
 
 /** Search across both workspaces, as the backend merges them. */
