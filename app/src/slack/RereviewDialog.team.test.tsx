@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { Api, BulkPreview, DismissedReview, ListRow, OwnerGroup, ReviewPreview, ReviewTarget, SlackPerson, SlackWorkspace, TargetChoice } from "../api";
 import { RereviewDialog } from "./RereviewDialog";
@@ -146,4 +146,22 @@ test("switching back to the DM keeps the DM recipient and label", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Send DM to Grace Example" }));
   await waitFor(() => expect(onSent).toHaveBeenCalled());
   expect((dmSends[0][2] as ReviewTarget).channel_id).toBe("U0GRACE001");
+});
+
+test("the choice is a pill group: the selected pill is violet, the other neutral", async () => {
+  const { api } = fake();
+  open(api);
+  const group = await screen.findByRole("radiogroup", { name: "Who to ask" });
+  const dm = within(group).getByRole("radio", { name: "Ask Grace (DM)" });
+  const team = within(group).getByRole("radio", { name: "Ask the review team" });
+  await waitFor(() => expect(team).toBeEnabled());
+  expect(dm).toHaveAttribute("aria-checked", "true");
+  expect(dm.className).toContain("bg-violet-500/25");
+  expect(team).toHaveAttribute("aria-checked", "false");
+  expect(team.className).not.toContain("bg-violet-500/25");
+  expect(document.querySelector('input[type="radio"]')).toBeNull();
+  fireEvent.click(team);
+  expect(team).toHaveAttribute("aria-checked", "true");
+  expect(team.className).toContain("bg-violet-500/25");
+  expect(dm.className).not.toContain("bg-violet-500/25");
 });

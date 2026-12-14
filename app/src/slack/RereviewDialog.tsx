@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Api, DismissedReview, ListRow, RereviewSent, ReviewTarget, SlackIndicator, SlackPerson, SlackWorkspace } from "../api";
 import { channelLabel, errorMessage } from "../api";
 import type { Toast } from "../list/model";
@@ -204,20 +204,17 @@ export function RereviewDialog({ api, row, review, workspaces, onClose, onSent, 
           </span>
         </p>
         {teamSupported && (
-          <fieldset className="mt-4" data-testid="rereview-who">
-            <legend className="sr-only">Who to ask</legend>
-            <div className="flex flex-wrap gap-x-5 gap-y-1">
-              <label className="flex items-center gap-2">
-                <input type="radio" name="rereview-who" checked={who === "dm"} onChange={() => setWho("dm")} />
+          <div className="mt-4" data-testid="rereview-who">
+            <div role="radiogroup" aria-label="Who to ask" className="flex flex-wrap gap-1.5">
+              <WhoPill checked={who === "dm"} onPick={() => setWho("dm")}>
                 Ask {greetingName(review)} (DM)
-              </label>
-              <label className={`flex items-center gap-2 ${team.state === "none" || team.state === "failed" ? "text-slate-500" : ""}`}>
-                <input type="radio" name="rereview-who" checked={who === "team"} disabled={team.state !== "ready"} onChange={() => setWho("team")} />
+              </WhoPill>
+              <WhoPill checked={who === "team"} disabled={team.state !== "ready"} onPick={() => setWho("team")}>
                 Ask the review team
-              </label>
+              </WhoPill>
             </div>
             {(team.state === "none" || team.state === "failed") && <p className="mt-1 text-xs text-slate-400">{team.hint}</p>}
-          </fieldset>
+          </div>
         )}
         <div className="mt-4 space-y-3">
           {who === "team" ? (
@@ -359,5 +356,26 @@ function TeamPreview({ team, draft, onOpen }: { team: Team; draft: boolean; onOp
         </p>
       ))}
     </div>
+  );
+}
+
+/**
+ * One choice of "Who to ask", drawn as the quick-filter pill: violet when
+ * selected, neutral otherwise (§7.15).
+ */
+function WhoPill({ checked, disabled = false, onPick, children }: { checked: boolean; disabled?: boolean; onPick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={onPick}
+      className={`inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-full border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-50 ${
+        checked ? "border-violet-500/60 bg-violet-500/25 font-medium text-violet-100" : "border-slate-700 bg-transparent text-slate-300 enabled:hover:border-slate-500 enabled:hover:text-white"
+      }`}
+    >
+      {children}
+    </button>
   );
 }
