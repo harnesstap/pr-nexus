@@ -1,20 +1,26 @@
 import { useEffect, useState } from "react";
-import type { Api, DismissedReview, ListRow, RereviewSent, ReviewTarget, SlackPerson, SlackWorkspace } from "../api";
+import type { Api, DismissedReview, ListRow, RereviewSent, ReviewTarget, SlackIndicator, SlackPerson, SlackWorkspace } from "../api";
 import { channelLabel, errorMessage } from "../api";
+import type { Toast } from "../list/model";
 import { Avatar } from "../detail/Avatar";
 import { plainText } from "../textInput";
 import { Mrkdwn } from "./mrkdwn";
 import { TargetCombobox } from "./TargetCombobox";
+import { PendingChecksNote, pendingChecksMessage } from "./pendingChecks";
+import { loadTeamPlan, sendTeamMessages, teamMessages, teamSendLabel, type TeamMessage, type TeamPlan } from "./teamRereview";
 import { defaultRereviewText, dismissedLabel, greetingName, isMemberTarget, personTarget, savedPerson, withTeam } from "./rereview";
 import { targetWorkspaceName } from "./workspaces";
 
 interface Props {
-  api: Pick<Api, "searchSlackTargets" | "slackPeople" | "sendRereviewDm" | "forgetSlackPerson">;
+  api: Pick<Api, "searchSlackTargets" | "slackPeople" | "sendRereviewDm" | "forgetSlackPerson"> &
+    Partial<Pick<Api, "reviewTeams" | "prDetail" | "reviewTargets" | "reviewPreview" | "bulkPreview" | "sendReview">>;
   row: ListRow;
   review: DismissedReview;
   workspaces: SlackWorkspace[];
   onClose: () => void;
   onSent: (sent: RereviewSent) => void;
+  /** Called after the team option posted or bumped. The dismissed chip stays as it is. */
+  onTeamSent?: (slack: SlackIndicator | null, toast: Toast) => void;
   onOpen: (url: string) => void;
 }
 
@@ -28,7 +34,21 @@ type Matches = { state: "idle" } | { state: "searching" } | { state: "done"; tar
  * user confirms; the pick is saved per workspace when the DM is sent. The
  * button names the exact recipient, and that recipient is what is sent.
  */
-export function RereviewDialog({ api, row, review, workspaces, onClose, onSent, onOpen }: Props) {
+type Team =
+  | { state: "off" }
+  | { state: "loading" }
+  | { state: "none"; hint: string }
+  | { state: "ready"; plan: TeamPlan; messages: TeamMessage[]; warnings: string[] }
+  | { state: "failed"; hint: string };
+
+export function RereviewDialog({ api, row, review, workspaces, onClose, onSent, onTeamSent, onOpen }: Props) {
+  /** "dm" (the reviewer, default) or "team" (§7.15). */
+  const [who, setWho] = useState<"dm" | "team">("dm");
+  const [team, setTeam] = useState<Team>({ state: "loading" });
+  /** Running checks stopped the first team send. The next click sends anyway. */
+  const [teamPending, setTeamPending] = useState<string | null>(null);
+  const [teamUnconfirmed, setTeamUnconfirmed] = useState<string | null>(null);
+  const teamSupported = Boolean(api.reviewTargets && api.reviewPreview && api.bulkPreview && api.sendReview && (api.reviewTeams || api.prDetail));
   const [people, setPeople] = useState<SlackPerson[] | null>(null);
   const [target, setTarget] = useState<ReviewTarget | null>(null);
   const [matches, setMatches] = useState<Matches>({ state: "idle" });
@@ -70,6 +90,29 @@ export function RereviewDialog({ api, row, review, workspaces, onClose, onSent, 
     };
   }, [api, review.login, review.name, workspaces]);
 
+  useEffect(() => {
+    if (!teamSupported) {
+      return;
+    }
+    let live = true;
+    const teamApi = api as Parameters<typeof loadTeamPlan>[0];
+    loadTeamPlan(teamApi, row)
+      .then(async (plan) => {
+        if (plan.kind === "none") {
+          return live && setTeam({ state: "none", hint: plan.hint });
+        }
+        const { messages, warnings } = await teamMessages(teamApi, row, plan);
+        if (!live) {
+          return;
+        }
+        setTeam(messages.length === 0 ? { state: "none", hint: "No mapped team channel for this PR. Use Request review to pick a channel." } : { state: "ready", plan, messages, warnings });
+      })
+      .catch((err) => live && setTeam({ state: "failed", hint: `Couldn't find the review team channel (${errorMessage(err)}).` }));
+    return () => {
+      live = false;
+    };
+  }, [api, row, teamSupported]);
+
   const choose = (next: ReviewTarget) => {
     const picked = withTeam(next, workspaces);
     setTarget(picked);
@@ -84,7 +127,40 @@ export function RereviewDialog({ api, row, review, workspaces, onClose, onSent, 
   const recipient = target ? (target.channel_name || target.channel_id).replace(/^@/, "") : "";
   const blocked = !target ? "Pick the person to message." : !member ? "Pick a person: a re-review request goes to a direct message, not a channel." : !target.team_id ? "Pick the person from the search so their Slack workspace is known." : null;
 
+  const sendTeam = async () => {
+    if (team.state !== "ready" || teamUnconfirmed) {
+      return;
+    }
+    setSending(true);
+    setError(null);
+    const shown = team.messages;
+    try {
+      const { last } = await sendTeamMessages(api as Parameters<typeof sendTeamMessages>[0], row, shown, teamPending !== null);
+      const bumps = shown.every((message) => message.action === "bump");
+      const where = shown.map((message) => [channelLabel(message.target), message.target.workspace_name].filter(Boolean).join(" · ")).join(", ");
+      onTeamSent?.(last, { text: `${bumps ? "Bumped the review team" : "Asked the review team to re-review"} in ${where}`, link: last?.permalink ?? null });
+    } catch (err) {
+      const stopped = pendingChecksMessage(err);
+      const sentBefore = (err as { sentBefore?: number }).sentBefore ?? 0;
+      if (err && typeof err === "object" && (err as { kind?: unknown }).kind === "sent_unconfirmed") {
+        setTeamUnconfirmed(errorMessage(err));
+      } else if (stopped !== null && sentBefore === 0) {
+        setTeamPending(stopped);
+      } else {
+        setError(sentBefore > 0 ? `${errorMessage(err)} ${sentBefore} message${sentBefore === 1 ? " was" : "s were"} sent before.` : errorMessage(err));
+      }
+      if (sentBefore > 0) {
+        // Sent messages are not sent again on a retry.
+        setTeam({ ...team, messages: shown.slice(sentBefore) });
+      }
+      setSending(false);
+    }
+  };
+
   const send = async () => {
+    if (who === "team") {
+      return sendTeam();
+    }
     if (!target || blocked || !text.trim()) {
       return;
     }
@@ -127,8 +203,26 @@ export function RereviewDialog({ api, row, review, workspaces, onClose, onSent, 
             <span className="text-slate-200">{review.name ?? review.login}</span> (@{review.login}) · {dismissedLabel({ ...review, asked_at: null }).toLowerCase()}
           </span>
         </p>
+        {teamSupported && (
+          <fieldset className="mt-4" data-testid="rereview-who">
+            <legend className="sr-only">Who to ask</legend>
+            <div className="flex flex-wrap gap-x-5 gap-y-1">
+              <label className="flex items-center gap-2">
+                <input type="radio" name="rereview-who" checked={who === "dm"} onChange={() => setWho("dm")} />
+                Ask {greetingName(review)} (DM)
+              </label>
+              <label className={`flex items-center gap-2 ${team.state === "none" || team.state === "failed" ? "text-slate-500" : ""}`}>
+                <input type="radio" name="rereview-who" checked={who === "team"} disabled={team.state !== "ready"} onChange={() => setWho("team")} />
+                Ask the review team
+              </label>
+            </div>
+            {(team.state === "none" || team.state === "failed") && <p className="mt-1 text-xs text-slate-400">{team.hint}</p>}
+          </fieldset>
+        )}
         <div className="mt-4 space-y-3">
-          {people === null ? (
+          {who === "team" ? (
+            <TeamPreview team={team} draft={row.is_draft} onOpen={onOpen} />
+          ) : people === null ? (
             <p className="text-slate-400">Finding {greetingName(review)} on Slack…</p>
           ) : (
             <>
@@ -190,18 +284,35 @@ export function RereviewDialog({ api, row, review, workspaces, onClose, onSent, 
             </>
           )}
         </div>
+        {who === "team" && teamPending && <PendingChecksNote message={teamPending} button={`${team.state === "ready" ? teamSendLabel(team.messages) : "Send"} anyway`} bump={team.state === "ready" && team.messages.every((message) => message.action === "bump")} />}
+        {who === "team" && teamUnconfirmed && (
+          <p className="mt-3 text-amber-300" role="status">
+            {teamUnconfirmed}
+          </p>
+        )}
         {error && <p className="mt-3 text-rose-300">{error}</p>}
         <footer className="mt-5 flex justify-end gap-2">
           <button type="button" className="rounded px-3 py-1.5 text-slate-300 hover:bg-slate-800" onClick={onClose}>
-            Cancel
+            {teamUnconfirmed ? "Close" : "Cancel"}
           </button>
           <button
             type="button"
             className="rounded bg-violet-500 px-3 py-1.5 font-medium text-white disabled:opacity-40"
-            disabled={!target || blocked !== null || !text.trim() || sending}
+            disabled={
+              sending ||
+              (who === "team"
+                ? team.state !== "ready" || teamUnconfirmed !== null || team.messages.some((message) => !message.signed_in)
+                : !target || blocked !== null || !text.trim())
+            }
             onClick={() => void send()}
           >
-            {sending ? "Sending…" : target && member ? `Send DM to ${recipient}` : "Send DM"}
+            {sending
+              ? "Sending…"
+              : who === "team"
+                ? `${team.state === "ready" ? teamSendLabel(team.messages) : "Send request"}${teamPending ? " anyway" : ""}`
+                : target && member
+                  ? `Send DM to ${recipient}`
+                  : "Send DM"}
           </button>
         </footer>
       </div>
@@ -212,4 +323,41 @@ export function RereviewDialog({ api, row, review, workspaces, onClose, onSent, 
 /** The toast after a re-review DM went out. */
 export function rereviewToast(sent: RereviewSent): string {
   return `Asked ${sent.person.display_name || sent.person.github_login} to re-review in ${channelLabel(sent.slack)}.`;
+}
+
+/** The team option: each message with the channel and workspace it goes to, and its text (§7.15). */
+function TeamPreview({ team, draft, onOpen }: { team: Team; draft: boolean; onOpen: (url: string) => void }) {
+  if (team.state !== "ready") {
+    return <p className="text-slate-400">{team.state === "loading" || team.state === "off" ? "Finding the review team channel…" : team.hint}</p>;
+  }
+  return (
+    <div className="space-y-3" data-testid="rereview-team">
+      {draft && <p className="text-xs text-amber-300">This PR is a draft. Sending marks it ready for review first.</p>}
+      {team.messages.map((message, index) => (
+        <div key={index} className="space-y-2">
+          <p className="text-xs text-slate-400" data-testid="rereview-team-target">
+            {message.action === "bump" ? "Bump in the existing thread" : "New message"} in{" "}
+            <span className="text-slate-200">{[channelLabel(message.target), message.target.workspace_name].filter(Boolean).join(" · ")}</span>.
+            {message.action === "bump" && message.permalink && (
+              <>
+                {" "}
+                <button type="button" className="underline" onClick={() => onOpen(message.permalink!)}>
+                  Open thread ↗
+                </button>
+              </>
+            )}
+          </p>
+          <div className="rounded border border-slate-800 bg-slate-950 p-3">
+            <Mrkdwn label="Message preview" text={message.text} onOpen={onOpen} />
+          </div>
+          {!message.signed_in && <p className="text-xs text-amber-300">Sign in to {message.target.workspace} in Settings → Slack before sending.</p>}
+        </div>
+      ))}
+      {team.warnings.map((warning) => (
+        <p key={warning} className="text-xs text-amber-300">
+          {warning}
+        </p>
+      ))}
+    </div>
+  );
 }

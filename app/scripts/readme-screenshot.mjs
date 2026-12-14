@@ -724,6 +724,13 @@ async function rereviewShots(browser, dir) {
   await page.waitForTimeout(300);
   await dialog.screenshot({ path: resolve(dir, "rereview-dialog.png") });
   console.log("wrote rereview-dialog.png");
+  await dialog.getByRole("radio", { name: "Ask the review team" }).click();
+  await dialog.getByTestId("rereview-team-target").waitFor();
+  await page.waitForTimeout(300);
+  await dialog.screenshot({ path: resolve(dir, "rereview-dialog-team.png") });
+  console.log("wrote rereview-dialog-team.png");
+  await dialog.getByRole("radio", { name: /^Ask .* \(DM\)$/ }).click();
+  await dialog.getByTestId("rereview-recipient").waitFor();
   await dialog.getByRole("button", { name: /^Send DM to / }).click();
   await dialog.waitFor({ state: "detached" });
   await page.getByTestId("detail-panel").getByRole("button", { name: "Close details" }).click().catch(() => {});

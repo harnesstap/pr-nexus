@@ -1735,6 +1735,11 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
               setVersion((value) => value + 1);
               setNotice({ text: rereviewToast(sent) });
             }}
+            onTeamSent={(_slack, toast) => {
+              setRereview(null);
+              setVersion((value) => value + 1);
+              setNotice(toast);
+            }}
           />
         )}
         {bulkIds && (
