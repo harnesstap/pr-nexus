@@ -637,14 +637,14 @@ const api: Api = {
   searchSlackTargets: (query: string) => {
     const workspace = "acme";
     const term = query.replace(/^[#@]/, "").trim().toLowerCase();
-    const people = query.startsWith("#") ? [] : [{ id: "U0ACME0002", name: "Grace Hopper" }];
+    const people = query.startsWith("#") ? [] : [{ id: "U0ACME0002", name: "Grace Hopper" }, { id: "U0ACME0003", name: "Grace Kim" }];
     const channels = query.startsWith("@") ? [] : [{ id: "C0ACME0001", name: "team-reviews" }];
     return Promise.resolve([
       ...channels.map((item) => ({ kind: "channel" as const, item })),
       ...people.map((item) => ({ kind: "member" as const, item })),
     ]
       .filter(({ item }) => item.name.toLowerCase().includes(term))
-      .map(({ kind, item }) => ({ kind, target: { workspace, channel_id: item.id, channel_name: item.name } })));
+      .map(({ kind, item }) => ({ kind, target: { workspace, team_id: "T0ACME0001", workspace_name: "Acme", channel_id: item.id, channel_name: item.name } })));
   },
   reviewPreview: (prId: number, target: ReviewTarget) =>
     Promise.resolve({
@@ -672,6 +672,23 @@ const api: Api = {
       root_ts: "1700000000.000100",
       source: "app",
     }),
+  sendRereviewDm: (_prId: number, login: string, target: ReviewTarget) =>
+    Promise.resolve({
+      slack: {
+        requested_at: new Date().toISOString(),
+        last_bumped_at: null,
+        bump_count: 0,
+        workspace: target.workspace,
+        channel_id: target.channel_id,
+        channel_name: target.channel_name,
+        permalink: null,
+        root_ts: "1700000000.000200",
+        source: "app",
+      },
+      person: { github_login: login, team_id: target.team_id ?? "T0ACME0001", member_id: target.channel_id, display_name: target.channel_name, workspace: target.workspace },
+    }),
+  slackPeople: () => Promise.resolve([]),
+  forgetSlackPerson: () => Promise.resolve(),
   importMapping: () => Promise.resolve({ rows: 0 }),
   finish: () => Promise.resolve(boot.sync),
   syncNow: () => Promise.resolve(boot.sync),

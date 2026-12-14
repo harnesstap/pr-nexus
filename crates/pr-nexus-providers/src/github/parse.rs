@@ -11,7 +11,7 @@ use pr_nexus_core::domain::{
 use pr_nexus_core::error::ProviderError;
 use pr_nexus_core::providers::{PrStatus, RateBudget, SyncedPullRequest, VcsUser};
 use pr_nexus_core::review_clock::{
-    RequestTarget, ReviewClock, ReviewRequestEvent, SubmittedReview,
+    RequestTarget, ReviewClock, ReviewDismissal, ReviewRequestEvent, SubmittedReview,
 };
 use serde_json::Value;
 
@@ -365,6 +365,11 @@ fn review_clock(node: &Value) -> Option<ReviewClock> {
                     clock.reviews.push(review);
                 }
             }
+            Some("ReviewDismissedEvent") => {
+                if let Some(dismissal) = review_dismissal(item) {
+                    clock.dismissals.push(dismissal);
+                }
+            }
             _ => {}
         }
     }
@@ -415,9 +420,49 @@ fn submitted_review(item: &Value) -> Option<SubmittedReview> {
         .get("submittedAt")
         .and_then(Value::as_str)
         .and_then(parse_time)?;
+    let text = |key: &str| {
+        author
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
     Some(SubmittedReview {
         at,
         login: login.to_owned(),
+        state: item
+            .get("state")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase),
+        name: text("name"),
+        avatar_url: text("avatarUrl"),
+    })
+}
+
+/// A `ReviewDismissedEvent`: whose review, when, and what it was before.
+fn review_dismissal(item: &Value) -> Option<ReviewDismissal> {
+    let at = item
+        .get("createdAt")
+        .and_then(Value::as_str)
+        .and_then(parse_time)?;
+    let author = item.pointer("/review/author")?;
+    if matches!(
+        author.get("__typename").and_then(Value::as_str),
+        Some("Bot" | "Mannequin")
+    ) {
+        return None;
+    }
+    let login = author.get("login").and_then(Value::as_str)?;
+    if login.is_empty() {
+        return None;
+    }
+    Some(ReviewDismissal {
+        at,
+        login: login.to_owned(),
+        previous_state: item
+            .get("previousReviewState")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase),
     })
 }
 
@@ -942,6 +987,42 @@ mod tests {
             }
             Reviewer::User { .. } => panic!("expected a team"),
         }
+    }
+
+    #[test]
+    fn status_reads_review_dismissals_and_review_states() {
+        let body = serde_json::json!({
+            "data": { "nodes": [{
+                "id": "PR_1",
+                "reviewClock": { "nodes": [
+                    {"__typename":"PullRequestReview","submittedAt":"2026-11-16T15:00:00Z","state":"DISMISSED",
+                     "author":{"__typename":"User","login":"ana-dev","name":"Ana Example",
+                               "avatarUrl":"https://avatars.example.test/ana-dev"}},
+                    {"__typename":"ReviewDismissedEvent","createdAt":"2026-11-16T16:00:00Z",
+                     "previousReviewState":"APPROVED",
+                     "review":{"author":{"__typename":"User","login":"ana-dev"}}},
+                    {"__typename":"ReviewDismissedEvent","createdAt":"2026-11-16T16:00:00Z",
+                     "previousReviewState":"APPROVED",
+                     "review":{"author":{"__typename":"Bot","login":"helper"}}},
+                    {"__typename":"ReviewDismissedEvent","createdAt":"2026-11-16T16:00:00Z",
+                     "previousReviewState":"APPROVED","review":null}
+                ]}
+            }] }
+        });
+        let status = parse_status(&body).unwrap();
+        let clock = status[0].review_clock.as_ref().unwrap();
+        assert_eq!(clock.reviews[0].state.as_deref(), Some("dismissed"));
+        assert_eq!(clock.reviews[0].name.as_deref(), Some("Ana Example"));
+        assert_eq!(
+            clock.reviews[0].avatar_url.as_deref(),
+            Some("https://avatars.example.test/ana-dev")
+        );
+        assert_eq!(clock.dismissals.len(), 1);
+        assert_eq!(clock.dismissals[0].login, "ana-dev");
+        assert_eq!(
+            clock.dismissals[0].previous_state.as_deref(),
+            Some("approved")
+        );
     }
 
     #[test]

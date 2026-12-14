@@ -67,6 +67,9 @@ function api(overrides: Partial<Api> = {}): Api {
     slackSetWorkspaceOrder: () => Promise.resolve([]),
     reviewTargets: () => Promise.resolve([]),
     searchSlackTargets: () => Promise.resolve([]),
+    sendRereviewDm: () => Promise.reject(new Error("unused")),
+    slackPeople: () => Promise.resolve([]),
+    forgetSlackPerson: () => Promise.resolve(),
     reviewPreview: (_prId: number, target: ReviewTarget) =>
       Promise.resolve({
         target,

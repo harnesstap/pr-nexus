@@ -320,3 +320,139 @@ pub fn plan(
         Utc::now(),
     )?)
 }
+
+/// What [`send_rereview`] posted, and the person it now remembers.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RereviewSent {
+    pub slack: SlackIndicator,
+    pub person: pr_nexus_core::store::SlackPerson,
+}
+
+/// A Slack member (`U…`, `W…`): the only kind of target a re-review DM takes.
+pub(crate) fn is_member_id(id: &str) -> bool {
+    id.len() >= 9
+        && id.starts_with(['U', 'W'])
+        && id
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// Asks `login` to re-review `pr_id` in a Slack direct message (§7.15).
+///
+/// The reviewer must still have a dismissed review on the user's own open
+/// pull request. `target` is the member the dialog showed, with its
+/// workspace: the message goes to that member through that workspace only,
+/// never a fallback, so the recipient sent to is the one shown. `text` is
+/// sent as the user edited it. The DM is recorded as a review request (so
+/// Follow up sees it), the ask is recorded for the row's indicator, and the
+/// member is remembered for `login` in that workspace.
+pub fn send_rereview(
+    state: &AppState,
+    chats: &dyn ChatSource,
+    pr_id: i64,
+    login: &str,
+    target: ReviewTarget,
+    text: &str,
+) -> Result<RereviewSent, AppError> {
+    let pr = load_pr(&state.store, pr_id)?;
+    let viewer = crate::state::github_account(&state.store)?
+        .map(|account| account.login)
+        .unwrap_or_default();
+    let clock = state.store.review_clock(pr.id)?;
+    let asks = state.store.rereview_asks(pr.id)?;
+    let dismissed = crate::commands::dismissed_reviews_of(&pr, clock.as_ref(), &asks, &viewer);
+    let Some(review) = dismissed
+        .iter()
+        .find(|review| review.login.eq_ignore_ascii_case(login.trim()))
+    else {
+        return Err(AppError::new(
+            "conflict",
+            format!(
+                "{login} has no dismissed review waiting on #{} any more. Nothing was sent.",
+                pr.number
+            ),
+        ));
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(AppError::new("validation", "Write a message first."));
+    }
+    let target = validate_target(target)?;
+    if !is_member_id(&target.channel_id) {
+        return Err(AppError::new(
+            "validation",
+            "Pick a person: a re-review request goes to a direct message.",
+        ));
+    }
+    let Some(team_id) = target.team_id.clone() else {
+        return Err(AppError::new(
+            "validation",
+            "Pick the person from the search so their Slack workspace is known.",
+        ));
+    };
+    let workspaces: Vec<Workspace> = route::workspaces(&state.store)?
+        .into_iter()
+        .filter(|ws| ws.enabled && ws.team_id == team_id)
+        .collect();
+    if workspaces.is_empty() {
+        return Err(AppError::new(
+            "workspace_disabled",
+            "That person's Slack workspace is not connected or is turned off. Nothing was sent.",
+        ));
+    }
+    let resolved = crate::slack::resolve_target(state, chats, target.clone());
+    // Names may change; the recipient must not.
+    let target = ReviewTarget {
+        channel_name: resolved.channel_name,
+        ..target
+    };
+    let core = to_core(&target);
+    let plan = lifecycle::Plan {
+        target: core.clone(),
+        action: Action::Request,
+        text: text.to_owned(),
+        wire_text: lifecycle::wire_text(text),
+        warnings: Vec::new(),
+    };
+    let now = Utc::now();
+    let mut chat_for_ws = |ws: &Workspace| {
+        chats
+            .chat(state, &ws.team_id)
+            .map_err(|err| CoreError::Validation(err.message))
+    };
+    let mut send = |chat: &dyn ChatProvider, routed: &Target| {
+        let plan = lifecycle::Plan {
+            target: routed.clone(),
+            ..plan.clone()
+        };
+        // One active request per DM: a new ask replaces the last one.
+        if let Some(active) = lifecycle::active_for_target(&state.store, &pr, routed)? {
+            state.store.close_review_request(
+                active.id,
+                pr_nexus_core::domain::CloseReason::Superseded,
+                now,
+            )?;
+        }
+        let sent = lifecycle::send(&state.store, chat, &pr, &plan, "[]", now);
+        if let Err(CoreError::Provider(ProviderError::Unauthorized(_))) = &sent {
+            mark_rejected(state, chat.account_id().0);
+        }
+        sent
+    };
+    let routed =
+        route::send_routed(&workspaces, &core, &mut chat_for_ws, &mut send).map_err(slack_error)?;
+    state.store.record_rereview_ask(pr.id, &review.login, now)?;
+    let person = pr_nexus_core::store::SlackPerson {
+        github_login: review.login.clone(),
+        team_id: routed.workspace.team_id.clone(),
+        member_id: target.channel_id.clone(),
+        display_name: target.channel_name.trim_start_matches('@').to_owned(),
+        workspace: routed.workspace.domain().to_owned(),
+    };
+    state.store.save_slack_person(&person)?;
+    crate::state::note_list_changed(state);
+    Ok(RereviewSent {
+        slack: indicator(routed.value, &route::workspaces(&state.store)?),
+        person,
+    })
+}

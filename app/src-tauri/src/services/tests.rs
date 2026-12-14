@@ -2504,3 +2504,133 @@ fn bulk_offers_send_anyway_for_pending_checks_and_sends_when_chosen() {
     );
     assert_eq!(slack.posts.lock().unwrap().len(), 1);
 }
+
+/// An open pull request the demo viewer (`ada`) authored.
+fn own_open_pr(state: &AppState) -> i64 {
+    prs::list_prs(state, &PrFilter::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.row.author_login == "ada" && item.row.state == "open")
+        .map(|item| item.row.id)
+        .expect("an open PR by ada in the demo seed")
+}
+
+fn dismiss_review(state: &AppState, pr: i64, login: &str) {
+    use pr_nexus_core::review_clock::{ReviewClock, ReviewDismissal, SubmittedReview};
+    let at = Utc::now() - chrono::Duration::hours(2);
+    let clock = ReviewClock {
+        reviews: vec![SubmittedReview {
+            at: at - chrono::Duration::hours(1),
+            login: login.into(),
+            state: Some("dismissed".into()),
+            name: Some("Grace Example".into()),
+            avatar_url: None,
+        }],
+        dismissals: vec![ReviewDismissal {
+            at,
+            login: login.into(),
+            previous_state: Some("approved".into()),
+        }],
+        ..ReviewClock::default()
+    };
+    state.store.set_review_clock(PrId(pr), &clock).unwrap();
+    crate::state::note_list_changed(state);
+}
+
+fn member() -> ReviewTarget {
+    ReviewTarget {
+        workspace: "acme".into(),
+        team_id: Some("T0ACME0001".into()),
+        workspace_name: String::new(),
+        channel_id: "U0GRACE001".into(),
+        channel_name: "Grace Example".into(),
+    }
+}
+
+fn row_of(state: &AppState, id: i64) -> crate::commands::ListRow {
+    prs::pr_info(state, id).unwrap().item.row
+}
+
+#[test]
+fn a_dismissed_review_shows_on_the_row_and_a_dm_asks_for_a_re_review() {
+    let fx = fixture("rereview");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let pr = own_open_pr(state);
+    assert!(row_of(state, pr).dismissed_reviews.is_empty());
+
+    dismiss_review(state, pr, "grace-dev");
+    let row = row_of(state, pr);
+    assert_eq!(row.dismissed_reviews.len(), 1);
+    assert_eq!(row.dismissed_reviews[0].login, "grace-dev");
+    assert_eq!(
+        row.dismissed_reviews[0].previous_state.as_deref(),
+        Some("approved")
+    );
+    assert!(row.dismissed_reviews[0].asked_at.is_none());
+
+    let text =
+        "Hi Grace, your approval was dismissed after a new push. Could you take another look?";
+    let sent = review::send_rereview(state, &slack, pr, "grace-dev", member(), text).unwrap();
+    {
+        let posts = slack.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0, "U0GRACE001", "the DM goes to the member shown");
+        assert!(posts[0].1.is_none());
+        assert_eq!(posts[0].2, text, "the edited text is sent as is");
+    }
+    assert_eq!(sent.slack.channel_id, "U0GRACE001");
+    assert_eq!(sent.person.member_id, "U0GRACE001");
+    assert_eq!(sent.person.team_id, "T0ACME0001");
+
+    let row = row_of(state, pr);
+    assert!(
+        row.dismissed_reviews[0].asked_at.is_some(),
+        "now re-review requested"
+    );
+    assert_eq!(
+        row.slack.as_ref().map(|slack| slack.channel_id.as_str()),
+        Some("U0GRACE001"),
+        "Follow up sees the DM as the active request"
+    );
+    let saved = state.store.slack_people("GRACE-DEV").unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].member_id, "U0GRACE001");
+
+    // A second ask replaces the first request instead of failing.
+    review::send_rereview(state, &slack, pr, "grace-dev", member(), text).unwrap();
+    assert_eq!(slack.posts.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_re_review_dm_refuses_channels_strangers_and_unknown_workspaces() {
+    let fx = fixture("rereview-refusals");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let pr = own_open_pr(state);
+    dismiss_review(state, pr, "grace-dev");
+
+    let err = review::send_rereview(state, &slack, pr, "grace-dev", channel(), "Hi").unwrap_err();
+    assert_eq!(err.kind, "validation");
+    let err = review::send_rereview(state, &slack, pr, "sam", member(), "Hi").unwrap_err();
+    assert_eq!(err.kind, "conflict");
+    let err = review::send_rereview(state, &slack, pr, "grace-dev", member(), "  ").unwrap_err();
+    assert_eq!(err.kind, "validation");
+    let elsewhere = ReviewTarget {
+        team_id: Some("T0OTHER001".into()),
+        ..member()
+    };
+    let err = review::send_rereview(state, &slack, pr, "grace-dev", elsewhere, "Hi").unwrap_err();
+    assert_eq!(err.kind, "workspace_disabled");
+    let unknown_team = ReviewTarget {
+        team_id: None,
+        ..member()
+    };
+    let err =
+        review::send_rereview(state, &slack, pr, "grace-dev", unknown_team, "Hi").unwrap_err();
+    assert_eq!(err.kind, "validation");
+    assert!(slack.posts.lock().unwrap().is_empty(), "nothing was sent");
+}

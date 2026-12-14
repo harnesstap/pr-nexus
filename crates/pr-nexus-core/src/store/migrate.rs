@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0016_pr_failing_checks.sql"),
     include_str!("../../migrations/0017_pr_review_clock.sql"),
     include_str!("../../migrations/0018_drop_orgless_team_reviewers.sql"),
+    include_str!("../../migrations/0019_rereview_dm.sql"),
 ];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), CoreError> {

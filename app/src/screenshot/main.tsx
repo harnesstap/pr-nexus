@@ -32,6 +32,7 @@ import {
   rows,
   searchTargets,
   slackThreads,
+  people,
   slackVariants,
   teamCollisionScene,
 } from "./fixtures";
@@ -492,6 +493,19 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     };
   },
   slack_search_targets: (args) => searchTargets(String(args.query ?? "")),
+  slack_people: () => [],
+  forget_slack_person: () => null,
+  send_rereview_dm: (args) => {
+    const target = args.target as ReviewTarget;
+    const asked = rows.find((row) => row.id === args.prId)?.dismissed_reviews?.find((review) => review.login === args.login);
+    if (asked) {
+      asked.asked_at = new Date().toISOString();
+    }
+    return {
+      slack: { requested_at: new Date().toISOString(), last_bumped_at: null, bump_count: 0, workspace: target.workspace, team_id: target.team_id ?? null, workspace_name: target.workspace_name ?? "", workspace_disabled: false, channel_id: target.channel_id, channel_name: target.channel_name, permalink: null, root_ts: "1700000000.000300", source: "app" },
+      person: { github_login: String(args.login), team_id: target.team_id ?? "", member_id: target.channel_id, display_name: target.channel_name, workspace: target.workspace },
+    };
+  },
   slack_channel_names: (args) => (Array.isArray(args.channels) ? args.channels.map(() => null) : []),
   set_pr_draft: (args) => {
     const row = rows.find((item) => item.id === args.id);
@@ -639,6 +653,19 @@ if ((window as { __repoScene?: boolean }).__repoScene) {
       { ...base, id: 91, number: 91, title: "Widgets on labs", repo: "acme-labs/widgets", owner: "acme-labs", project_ids: [1], slack: null },
       { ...base, id: 92, number: 92, title: "Billing service", repo: "acme-labs/billing", owner: "acme-labs", project_ids: [2], slack: null },
     );
+  }
+}
+
+// `--rereview` gives #482 an approval Kim gave and a push dismissed, so the row
+// and the panel offer "Ask Kim to re-review" (§7.15). The default list is unchanged.
+if ((window as { __rereview?: boolean }).__rereview) {
+  const target = rows.find((row) => row.number === 482);
+  if (target) {
+    target.slack = null;
+    target.review_decision = "review_required";
+    target.dismissed_reviews = [
+      { login: "kim", name: "Kim Lee", avatar_url: people.kim.avatar_url, dismissed_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(), previous_state: "approved", asked_at: null },
+    ];
   }
 }
 

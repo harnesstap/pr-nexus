@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Api, Bootstrap, ListRow, PrDetail, PrOverview, ProjectDto, RemoteReviewFilter, ReplacedLinkDto } from "../api";
+import type { Api, Bootstrap, DismissedReview, ListRow, PrDetail, PrOverview, ProjectDto, RemoteReviewFilter, ReplacedLinkDto } from "../api";
 import { GithubResultCache } from "./githubResultCache";
 import { CloseDialog, type CloseTarget } from "../detail/CloseDialog";
 import { ApproveDialog, type ApproveTargetRow } from "./ApproveDialog";
@@ -66,6 +66,8 @@ import { ProjectDialog } from "./ProjectDialog";
 import { AccountsSettings } from "../settings/AccountsSettings";
 import { BulkDialog } from "../slack/BulkDialog";
 import { ReviewDialog } from "../slack/ReviewDialog";
+import { RereviewDialog, rereviewToast } from "../slack/RereviewDialog";
+import { RereviewContext } from "../slack/rereview";
 import { cancelReviewPrefetch, scheduleReviewPrefetch } from "../slack/reviewPrefetch";
 import type { McpClient } from "../settings/mcpClients";
 import { SettingsScreen } from "../settings/SettingsScreen";
@@ -171,6 +173,8 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   const linkGen = useRef(0);
   const openDetailRef = useRef<(row: ListRow) => void>(() => undefined);
   const [reviewRow, setReviewRow] = useState<ListRow | null>(null);
+  const [rereview, setRereview] = useState<{ row: ListRow; review: DismissedReview } | null>(null);
+  const askRereview = useCallback((row: ListRow, review: DismissedReview) => setRereview({ row, review }), []);
   const [panelDetail, setPanelDetail] = useState<PrDetail | null>(null);
   useEffect(() => {
     let cancel = false;
@@ -1514,6 +1518,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
             </button>
           </div>
         ) : (
+          <RereviewContext.Provider value={askRereview}>
           <div className="flex min-h-0 flex-1">
             <div ref={setListColumn} className="relative flex min-w-0 flex-1 flex-col">
               <PrList
@@ -1664,6 +1669,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
               />
             )}
           </div>
+          </RereviewContext.Provider>
         )}
         {notice &&
           placeToast(
@@ -1712,6 +1718,27 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
               setReviewRow(null);
               setVersion((value) => value + 1);
               setNotice(sentToast(slack));
+            }}
+          />
+        )}
+        {rereview && (
+          <RereviewDialog
+            key={`${rereview.row.id}:${rereview.review.login}`}
+            api={api}
+            row={rereview.row}
+            review={rereview.review}
+            workspaces={boot.slack_workspaces}
+            onClose={() => setRereview(null)}
+            onOpen={(url) => void api.openExternal(url)}
+            onSent={(sent) => {
+              setRereview(null);
+              setVersion((value) => value + 1);
+              setNotice({ text: rereviewToast(sent) });
+            }}
+            onTeamSent={(_slack, toast) => {
+              setRereview(null);
+              setVersion((value) => value + 1);
+              setNotice(toast);
             }}
           />
         )}

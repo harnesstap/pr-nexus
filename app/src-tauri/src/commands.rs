@@ -266,6 +266,55 @@ pub struct ListRow {
     /// When review was requested from the signed-in user, or a fallback time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_wait: Option<ReviewWaitDto>,
+    /// Reviews dismissed and not given again, on the viewer's own open pull
+    /// requests (§7.15 "Ask to re-review"). Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_reviews: Vec<DismissedReviewDto>,
+}
+
+/// A dismissed review the author can ask about again in Slack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DismissedReviewDto {
+    pub login: String,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub dismissed_at: String,
+    /// `approved`, `changes_requested`, `commented`, or null when unknown.
+    pub previous_state: Option<String>,
+    /// When the user asked this reviewer to re-review in Slack, after the dismissal.
+    pub asked_at: Option<String>,
+}
+
+impl From<pr_nexus_core::rereview::DismissedReview> for DismissedReviewDto {
+    fn from(review: pr_nexus_core::rereview::DismissedReview) -> Self {
+        Self {
+            login: review.login,
+            name: review.name,
+            avatar_url: review.avatar_url,
+            dismissed_at: review.dismissed_at.to_rfc3339(),
+            previous_state: review.previous_state,
+            asked_at: review.asked_at.map(|at| at.to_rfc3339()),
+        }
+    }
+}
+
+/// Dismissed reviews to offer a Slack re-review for (§7.15).
+pub(crate) fn dismissed_reviews_of(
+    pr: &PullRequest,
+    clock: Option<&pr_nexus_core::review_clock::ReviewClock>,
+    asks: &[pr_nexus_core::rereview::RereviewAsk],
+    viewer_login: &str,
+) -> Vec<DismissedReviewDto> {
+    pr_nexus_core::rereview::dismissed_reviews(&pr_nexus_core::rereview::DismissedQuery {
+        clock,
+        author_login: &pr.author_login,
+        viewer_login,
+        open: pr.state == pr_nexus_core::domain::PrState::Open,
+        asks,
+    })
+    .into_iter()
+    .map(DismissedReviewDto::from)
+    .collect()
 }
 
 /// The request age painted on a list row.
@@ -2248,6 +2297,7 @@ pub(crate) fn row_for_untracked(pr: &PullRequest) -> ListRow {
         slack: None,
         bot_comments: 0,
         review_wait: None,
+        dismissed_reviews: Vec::new(),
     }
 }
 
@@ -2329,6 +2379,15 @@ fn to_item(
             slack: request.map(|request| indicator(request, workspaces)),
             bot_comments: 0,
             review_wait: review_wait_of(pr, facts.clocks.get(&pr.id), viewer_login, teams),
+            dismissed_reviews: dismissed_reviews_of(
+                pr,
+                facts.clocks.get(&pr.id),
+                facts
+                    .rereview_asks
+                    .get(&pr.id)
+                    .map_or(&[][..], Vec::as_slice),
+                viewer_login,
+            ),
         },
         updated_ms: pr.updated_at.timestamp_millis(),
         created_ms: pr.created_at.timestamp_millis(),

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { DismissedReviewChip } from "../slack/DismissedReviewChip";
+import { askLabel, useAskRereview } from "../slack/rereview";
 import type { Api, Explanation, ListRow, MentionsScope, PrDetail, PrOverview, SlackWorkspace } from "../api";
 import { errorMessage } from "../api";
 import { CloseButton } from "../CloseButton";
@@ -317,6 +319,7 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
               <span className="text-slate-500">#{row.number}</span> {row.title}
             </h2>
           </Tooltip>
+          {!ephemeral && <DismissedReviews row={row} />}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {onToggleStar && <StarButton starred={row.starred} title={row.title} size={16} onToggle={onToggleStar} />}
@@ -756,5 +759,28 @@ function DetailsBody({ detail, error }: { detail: PrDetail | null; error: string
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Dismissed reviews on the user's own pull request, each with its "Ask <name> to re-review" button (§7.15). */
+function DismissedReviews({ row }: { row: ListRow }) {
+  const ask = useAskRereview();
+  const reviews = row.dismissed_reviews ?? [];
+  if (reviews.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="dismissed-reviews">
+      {reviews.map((review) => (
+        <span key={review.login} className="inline-flex items-center gap-1.5">
+          <DismissedReviewChip row={row} review={review} />
+          {ask && (
+            <button type="button" className="rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-200 hover:bg-slate-800" onClick={() => ask(row, review)}>
+              {askLabel(review)}
+            </button>
+          )}
+        </span>
+      ))}
+    </div>
   );
 }

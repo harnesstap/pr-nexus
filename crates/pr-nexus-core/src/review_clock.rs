@@ -22,6 +22,21 @@ pub struct ReviewClock {
     /// The slice was full, so an older request may be missing.
     #[serde(default)]
     pub truncated: bool,
+    /// Reviews dismissed in this slice, oldest first (§7.15 re-review).
+    #[serde(default)]
+    pub dismissals: Vec<ReviewDismissal>,
+}
+
+/// A review GitHub dismissed, for example an approval made stale by a push.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDismissal {
+    pub at: DateTime<Utc>,
+    /// The reviewer whose review was dismissed.
+    pub login: String,
+    /// `approved`, `changes_requested`, or `commented`; `None` when GitHub
+    /// did not say.
+    #[serde(default)]
+    pub previous_state: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +56,15 @@ pub enum RequestTarget {
 pub struct SubmittedReview {
     pub at: DateTime<Utc>,
     pub login: String,
+    /// The review's state now, lower case (`approved`, `dismissed`, …).
+    /// `None` in clocks stored before it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Display name, when GitHub returned one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
 }
 
 /// Where the painted timestamp came from.
@@ -261,6 +285,9 @@ mod tests {
         SubmittedReview {
             at: at(hours),
             login: login.into(),
+            state: None,
+            name: None,
+            avatar_url: None,
         }
     }
 

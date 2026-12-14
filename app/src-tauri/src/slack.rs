@@ -2791,3 +2791,42 @@ mod tests {
         assert!(row[0].signed_in);
     }
 }
+
+/// Asks a reviewer whose review was dismissed to look again, in a Slack DM
+/// to `target` (a member picked in the dialog). See
+/// [`review::send_rereview`].
+#[tauri::command]
+pub async fn send_rereview_dm(
+    app: Shared<'_>,
+    pr_id: i64,
+    login: String,
+    target: ReviewTarget,
+    text: String,
+) -> Result<review::RereviewSent, AppError> {
+    let state = app.inner().clone();
+    blocking::run(move || {
+        review::send_rereview(&state, &review::LiveChats, pr_id, &login, target, &text)
+    })
+    .await
+}
+
+/// The Slack members saved for a GitHub login, newest first (§7.15).
+#[tauri::command]
+pub async fn slack_people(
+    app: Shared<'_>,
+    login: String,
+) -> Result<Vec<pr_nexus_core::store::SlackPerson>, AppError> {
+    let state = app.inner().clone();
+    blocking::run(move || Ok(state.store.slack_people(&login)?)).await
+}
+
+/// Forgets the member saved for a GitHub login in one workspace.
+#[tauri::command]
+pub async fn forget_slack_person(
+    app: Shared<'_>,
+    login: String,
+    team_id: String,
+) -> Result<(), AppError> {
+    let state = app.inner().clone();
+    blocking::run(move || Ok(state.store.forget_slack_person(&login, &team_id)?)).await
+}

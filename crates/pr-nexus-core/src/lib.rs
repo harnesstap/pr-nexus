@@ -25,6 +25,7 @@ pub mod pr_link;
 pub mod profiles;
 pub mod providers;
 pub mod redact;
+pub mod rereview;
 pub mod review;
 pub mod review_clock;
 pub mod review_filter;
