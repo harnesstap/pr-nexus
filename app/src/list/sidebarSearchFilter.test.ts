@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { matchRange, nameMatches, sidebarMatches, visibleViewKeys } from "./sidebarSearch";
+import { matchRange, nameMatches, sidebarMatches, visibleViewKeys } from "./sidebarSearchFilter";
 import type { SidebarView } from "./viewCatalog";
 
 const views: SidebarView[] = [

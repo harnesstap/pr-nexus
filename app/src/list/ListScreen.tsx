@@ -9,7 +9,7 @@ import { errorMessage } from "../api";
 import { every } from "../every";
 import { CloseIcon, FolderIcon, PlusIcon, RefreshIcon } from "../icons";
 import { SidebarSearch } from "./SidebarSearch";
-import { nameMatches, sidebarMatches } from "./sidebarSearch";
+import { nameMatches, sidebarMatches } from "./sidebarSearchFilter";
 import { parseOpenRequest } from "./openRequest";
 import { Tooltip } from "../Tooltip";
 import { OrgOption } from "../orgs";

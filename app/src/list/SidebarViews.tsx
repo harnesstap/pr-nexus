@@ -5,7 +5,7 @@ import { plainText } from "../textInput";
 import { Tooltip } from "../Tooltip";
 import { CountSlot, opensRowMenu } from "./CountBadge";
 import { HighlightName } from "./HighlightName";
-import { visibleViewKeys } from "./sidebarSearch";
+import { visibleViewKeys } from "./sidebarSearchFilter";
 import { SearchField } from "./SearchField";
 import { SectionHeader } from "./SectionHeader";
 import { formatViewCount, knownTotal, sidebarCountLabel } from "./viewCount";

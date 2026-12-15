@@ -1,4 +1,4 @@
-import { matchRange } from "./sidebarSearch";
+import { matchRange } from "./sidebarSearchFilter";
 
 /** A sidebar name with the searched text marked. */
 export function HighlightName({ name, query }: { name: string; query: string }) {
