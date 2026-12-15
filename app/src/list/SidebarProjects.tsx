@@ -4,6 +4,7 @@ import { Tooltip } from "../Tooltip";
 import { CountSlot, opensRowMenu } from "./CountBadge";
 import { DRAG_MIME, parseDragIds } from "./model";
 import { formatViewCount, sidebarCountLabel } from "./viewCount";
+import { HighlightName } from "./HighlightName";
 
 const ITEM = "flex w-full items-center rounded px-2 py-1.5 text-left text-sm text-slate-200 hover:bg-slate-800";
 
@@ -23,6 +24,7 @@ export function ProjectRow({
   onMenu,
   onDropPrs,
   register,
+  query = "",
 }: {
   name: string;
   color: string;
@@ -35,6 +37,8 @@ export function ProjectRow({
   onMenu: (x: number, y: number, anchor: HTMLElement | null) => void;
   onDropPrs: (ids: number[]) => void;
   register?: (node: HTMLButtonElement | null) => void;
+  /** Sidebar search text, to mark the matched part of the name. */
+  query?: string;
 }) {
   const badgeId = useId();
   const [over, setOver] = useState(false);
@@ -89,7 +93,9 @@ export function ProjectRow({
           <span aria-hidden="true" className="ml-1 mr-0.5 h-2 w-2 rounded-sm" style={{ background: color }} />
         </span>
         <Tooltip label={name} wide align="start" className="min-w-0 flex-1">
-          <span className="block min-w-0 truncate">{name}</span>
+          <span className="block min-w-0 truncate">
+            <HighlightName name={name} query={query} />
+          </span>
         </Tooltip>
       </button>
       <CountSlot count={count} badgeId={badgeId} menuOpen={menuOpen} menuLabel="Project menu" register={register} onMenu={onMenu} />

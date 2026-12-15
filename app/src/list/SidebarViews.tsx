@@ -4,6 +4,8 @@ import { ChevronDownIcon, ChevronRightIcon, ClockIcon, HomeIcon, ListIcon, PlusI
 import { plainText } from "../textInput";
 import { Tooltip } from "../Tooltip";
 import { CountSlot, opensRowMenu } from "./CountBadge";
+import { HighlightName } from "./HighlightName";
+import { visibleViewKeys } from "./sidebarSearch";
 import { SearchField } from "./SearchField";
 import { SectionHeader } from "./SectionHeader";
 import { formatViewCount, knownTotal, sidebarCountLabel } from "./viewCount";
@@ -47,6 +49,8 @@ interface Props {
    * needs GitHub; the confirm then names the added qualifiers without numbers.
    */
   countMove?: (before: string, after: string) => Promise<{ before: number; after: number } | null>;
+  /** Sidebar search text. Blank shows every view. Folded sections and parents open while searching. */
+  query?: string;
 }
 
 type Dialog =
@@ -99,6 +103,7 @@ export function SidebarViews({
   createDraft = { parent: null, query: "" },
   fill = false,
   countMove,
+  query = "",
 }: Props) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -225,7 +230,7 @@ export function SidebarViews({
     const parent = slot === "parent" ? parentKey(view.key) : slot === "top" ? null : parentKey(view.parent);
     const before = slot === "parent" ? null : view.key;
     return {
-      enabled: !view.builtin,
+      enabled: !view.builtin && !searching,
       dragging: drag?.key === view.key,
       active: over === id && drag?.key !== view.key,
       onStart: (event) => startDrag(view, event),
@@ -238,7 +243,13 @@ export function SidebarViews({
 
   const active = views.find((view) => view.key === menu?.key) ?? null;
   const rows = orderedViews(views);
-  const hiddenParent = new Set(collapsedParents);
+  const searching = query.trim() !== "";
+  const shown = searching ? visibleViewKeys(views, query) : null;
+  const hiddenParent = new Set(searching ? [] : collapsedParents);
+
+  if (shown && shown.size === 0) {
+    return null;
+  }
 
   return (
     <section aria-labelledby="views-heading" className={`flex flex-col px-2 text-sm ${fill && !collapsed ? "min-h-0 flex-1" : ""}`}>
@@ -246,7 +257,7 @@ export function SidebarViews({
         id="views-heading"
         icon={<ListIcon size={14} />}
         label="Views"
-        collapsed={collapsed}
+        collapsed={collapsed && !searching}
         hint={knownTotal(views.map((view) => counts[view.key] ?? null))}
         onToggle={() => onToggleCollapsed?.()}
         controls={
@@ -265,12 +276,13 @@ export function SidebarViews({
           </Tooltip>
         }
       />
-      {!collapsed && (
+      {(!collapsed || searching) && (
         <nav aria-label="Views" className={`flex flex-col gap-0.5 ${fill ? "min-h-0 overflow-auto" : ""}`}>
           {rows
             .filter((view) => view.builtin || !parentKey(view.parent))
+            .filter((view) => !shown || shown.has(view.key))
             .map((view) => {
-            const children = views.filter((item) => !item.builtin && parentKey(item.parent) === view.key);
+            const children = views.filter((item) => !item.builtin && parentKey(item.parent) === view.key && (!shown || shown.has(item.key)));
             const folded = hiddenParent.has(view.key);
             const slot = view.builtin ? "parent" : "top";
             return (
@@ -285,6 +297,7 @@ export function SidebarViews({
                   folded={folded}
                   drag={rowDrag(view, slot)}
                   onFold={() => onToggleParent?.(view.key)}
+                  query={query}
                   onSelect={() => onSelect(view.key)}
                   onMenu={(x, y, anchor) => openMenu(view.key, x, y, anchor)}
                   register={(node) => {
@@ -314,6 +327,7 @@ export function SidebarViews({
                           folded={false}
                           drag={rowDrag(child, "child")}
                           onFold={() => undefined}
+                          query={query}
                           onSelect={() => onSelect(child.key)}
                           onMenu={(x, y, anchor) => openMenu(child.key, x, y, anchor)}
                           register={(node) => {
@@ -421,6 +435,7 @@ function ViewRow({
   count,
   menuOpen,
   child,
+  query,
   canFold,
   folded,
   drag,
@@ -437,6 +452,7 @@ function ViewRow({
   canFold: boolean;
   folded: boolean;
   drag: RowDrag | null;
+  query?: string;
   onFold: () => void;
   onSelect: () => void;
   onMenu: (x: number, y: number, anchor: HTMLElement | null) => void;
@@ -506,7 +522,9 @@ function ViewRow({
       >
         <ViewIcon view={view} />
         <Tooltip label={view.name} wide align="start" className="min-w-0 flex-1">
-          <span className="block min-w-0 truncate">{view.name}</span>
+          <span className="block min-w-0 truncate">
+            <HighlightName name={view.name} query={query ?? ""} />
+          </span>
         </Tooltip>
       </button>
       <CountSlot
