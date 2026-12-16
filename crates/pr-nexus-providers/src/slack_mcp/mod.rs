@@ -11,9 +11,10 @@
 //! - [`chat_schedule`]: scheduling, listing and deleting scheduled messages
 //!   (`chat.scheduleMessage`, `chat.scheduledMessages.list`,
 //!   `chat.deleteScheduledMessage`).
+//! - [`reactions`]: removing the user's own reaction (`reactions.remove`).
 //!
-//! The direct Web API calls are `auth.test`, `team.info`, `chat.update` and
-//! the three scheduled-message methods. `auth.test` runs right after sign-in
+//! The direct Web API calls are `auth.test`, `team.info`, `chat.update`, the
+//! three scheduled-message methods and `reactions.remove`. `auth.test` runs right after sign-in
 //! and again when a saved grant is rechecked. `team.info` only pairs that
 //! team's name with its domain, so one workspace's host is not stored on
 //! another; a `missing_scope` answer is ignored. `chat.update` edits a
@@ -22,7 +23,8 @@
 //! messages an agent schedules for the user: Slack's MCP server can schedule
 //! but has no tool to list or cancel, and Slack lists only what was scheduled
 //! through `chat.scheduleMessage` with the same token, so all three are
-//! direct calls. Nothing else bypasses MCP.
+//! direct calls. `reactions.remove` takes back a reaction, which the MCP
+//! server can only add. Nothing else bypasses MCP.
 
 pub mod chat_schedule;
 pub mod chat_update;
@@ -30,6 +32,7 @@ pub mod http;
 pub mod loopback;
 pub mod mcp;
 pub mod oauth;
+pub mod reactions;
 pub mod schema;
 
 pub use loopback::CancelHandle;
@@ -42,8 +45,8 @@ pub use oauth::{
 
 /// `slack.mcp.url` default.
 pub const SLACK_MCP_URL: &str = "https://mcp.slack.com/mcp";
-/// Base of the Web API calls (`auth.test`, `team.info`, `chat.update` and the
-/// scheduled-message methods).
+/// Base of the Web API calls (`auth.test`, `team.info`, `chat.update`, the
+/// scheduled-message methods and `reactions.remove`).
 pub const SLACK_WEB_API: &str = "https://slack.com/api";
 
 /// User scopes requested at sign-in (§7.11).
@@ -71,7 +74,8 @@ pub const USER_SCOPES: &[&str] = &[
     "files:read",
     "canvases:read",
     "lists:read",
-    // Agent sends (§10.1.3): `slack_add_reaction` and `slack_create_canvas`
+    // Agent sends (§10.1.3): `slack_add_reaction`, `slack_remove_reaction`
+    // and `slack_create_canvas`
     // (messages use `chat:write` above).
     "reactions:write",
     "canvases:write",

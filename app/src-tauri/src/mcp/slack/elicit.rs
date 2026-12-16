@@ -62,6 +62,7 @@ pub fn message(
         "slack_delete_scheduled_message" => "Cancel this scheduled Slack message",
         "slack_send_message_draft" => "Save this Slack draft",
         "slack_add_reaction" => "Add this Slack reaction",
+        "slack_remove_reaction" => "Remove this Slack reaction",
         "request_reviews" => "Send this Slack review request",
         "slack_create_canvas" => "Create this Slack canvas",
         "slack_update_message" => "Edit this Slack message",

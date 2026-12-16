@@ -44,9 +44,10 @@ pub trait Upstream: Send + Sync {
     fn enterprise(&self, state: &AppState, account: &Account) -> Option<String>;
     /// The scopes the grant lists; `None` when unknown.
     fn granted_scopes(&self, state: &AppState, account: &Account) -> Option<Vec<String>>;
-    /// Who answers the tools in [`super::sends::web_api_tool`]: an edit and
-    /// the scheduled-message tools. Slack's MCP server has no edit tool and
-    /// cannot list or cancel a scheduled message, so the official upstream
+    /// Who answers the tools in [`super::sends::web_api_tool`]: an edit,
+    /// the scheduled-message tools and a reaction removal. Slack's MCP server
+    /// has no tool to edit, to list or cancel a scheduled message or to
+    /// remove a reaction, so the official upstream
     /// answers them with the Web API; fixtures and tests answer them like
     /// any other tool.
     fn web_api(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
@@ -94,10 +95,11 @@ impl Upstream for Official {
     }
 }
 
-/// Answers an edit and the scheduled-message tools with the Web API (§7.11):
-/// `chat.update`, `chat.scheduleMessage`, `chat.scheduledMessages.list` and
-/// `chat.deleteScheduledMessage`, because Slack's MCP server cannot edit a
-/// message or list or cancel a scheduled one.
+/// Answers an edit, the scheduled-message tools and a reaction removal with
+/// the Web API (§7.11): `chat.update`, `chat.scheduleMessage`,
+/// `chat.scheduledMessages.list`, `chat.deleteScheduledMessage` and
+/// `reactions.remove`, because Slack's MCP server cannot edit a message, list
+/// or cancel a scheduled one, or remove a reaction.
 struct WebApi {
     vault: Arc<pr_nexus_providers::vault::Vault>,
     demo: bool,
@@ -116,8 +118,10 @@ impl ToolCaller for WebApi {
         tool: &str,
         arguments: JsonObject,
     ) -> Result<slack_mcp::schema::ToolOutput, ProviderError> {
-        use super::sends::{DELETE_SCHEDULED, LIST_SCHEDULED, SCHEDULE_MESSAGE, UPDATE_MESSAGE};
-        use pr_nexus_providers::slack_mcp::chat_schedule;
+        use super::sends::{
+            DELETE_SCHEDULED, LIST_SCHEDULED, REMOVE_REACTION, SCHEDULE_MESSAGE, UPDATE_MESSAGE,
+        };
+        use pr_nexus_providers::slack_mcp::{chat_schedule, reactions};
         let text = |key: &str| {
             arguments
                 .get(key)
@@ -204,10 +208,33 @@ impl ToolCaller for WebApi {
                     ),
                 })))
             }
+            REMOVE_REACTION => {
+                let removed = reactions::remove_reaction(
+                    slack_mcp::SLACK_WEB_API,
+                    &self.vault,
+                    self.key(),
+                    text("channel_id"),
+                    text("message_ts"),
+                    text("emoji"),
+                )?;
+                Ok(reply(
+                    serde_json::json!({ "result": removed_sentence(removed) }),
+                ))
+            }
             other => Err(ProviderError::Unsupported(format!(
                 "{other} is not answered by the Web API"
             ))),
         }
+    }
+}
+
+/// What the agent reads after a reaction removal; `removed` is false when
+/// Slack had none of the user's to remove.
+pub(super) fn removed_sentence(removed: bool) -> &'static str {
+    if removed {
+        "Reaction removed."
+    } else {
+        "The user has no such reaction on this message, so there was nothing to remove."
     }
 }
 
@@ -229,8 +256,8 @@ pub fn per_minute(tool: &str) -> usize {
         "slack_delete_scheduled_message" => 50,
         // Slack documents "special" limits for sends; one a second at most.
         "slack_send_message" | "slack_send_message_draft" => 20,
-        // `canvases.create` is Tier 2.
-        "slack_create_canvas" => 20,
+        // `canvases.create` and `reactions.remove` are Tier 2.
+        "slack_create_canvas" | "slack_remove_reaction" => 20,
         _ => 100,
     }
 }
