@@ -7,7 +7,9 @@ import { ApproveDialog, type ApproveTargetRow } from "./ApproveDialog";
 import { MergeQueueDialog } from "../detail/MergeQueueDialog";
 import { errorMessage } from "../api";
 import { every } from "../every";
-import { CloseIcon, FolderIcon, LogoIcon, PlusIcon, RefreshIcon } from "../icons";
+import { CloseIcon, FolderIcon, PlusIcon, RefreshIcon } from "../icons";
+import { SidebarSearch } from "./SidebarSearch";
+import { nameMatches, sidebarMatches } from "./sidebarSearchFilter";
 import { parseOpenRequest } from "./openRequest";
 import { Tooltip } from "../Tooltip";
 import { OrgOption } from "../orgs";
@@ -109,6 +111,9 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   const [catalog, setCatalog] = useState<SidebarView[]>(defaultCatalog);
   const skipCatalogSave = useRef(Boolean(api.listSidebarViews));
   const [collapse, setCollapse] = useState(OPEN_SIDEBAR);
+  /** The sidebar header search: open shows the input instead of the icon. */
+  const [sidebarSearchOpen, setSidebarSearchOpen] = useState(false);
+  const [sidebarFind, setSidebarFind] = useState("");
   const skipCollapseSave = useRef(true);
   const [dueCount, setDueCount] = useState(0);
   const [dueIds, setDueIds] = useState<number[]>([]);
@@ -1159,6 +1164,25 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   }
 
   const activeProjects = sidebarProjects(projects);
+  const sidebarSearching = sidebarSearchOpen && sidebarFind.trim() !== "";
+  const shownProjects = sidebarSearching ? activeProjects.filter((project) => nameMatches(project.name, sidebarFind)) : activeProjects;
+  const sidebarFound = sidebarSearching ? sidebarMatches(catalog, activeProjects, sidebarFind) : [];
+  const sidebarMatchCount = sidebarFound.length;
+
+  function closeSidebarSearch() {
+    setSidebarSearchOpen(false);
+    setSidebarFind("");
+  }
+
+  /** Enter in the sidebar search opens the first matching view or project. */
+  function openFirstSidebarMatch() {
+    const first = sidebarFound[0];
+    if (!first) {
+      return;
+    }
+    setViewKey(first.key);
+    closeSidebarSearch();
+  }
   const dialogProject = projects.find((project) => project.id === editingProject) ?? null;
   const menuProject = projects.find((project) => project.id === projectMenu?.id) ?? null;
   const deletingProject = projects.find((project) => project.id === deleteProjectId) ?? null;
@@ -1217,10 +1241,14 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100">
       <aside className="flex min-h-0 w-60 shrink-0 flex-col overflow-hidden border-r border-slate-800 bg-slate-950">
-        <p className="flex items-center gap-2 px-4 py-4 text-base font-semibold">
-          <LogoIcon size={20} className="text-violet-400" />
-          PR Nexus
-        </p>
+        <SidebarSearch
+          open={sidebarSearchOpen}
+          query={sidebarFind}
+          onOpen={() => setSidebarSearchOpen(true)}
+          onQuery={setSidebarFind}
+          onClose={closeSidebarSearch}
+          onEnter={openFirstSidebarMatch}
+        />
         <SidebarViews
           views={catalog}
           current={viewKey}
@@ -1237,6 +1265,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
           createDraft={newViewDraft(catalog, viewKey, searchFieldValue(view.filters))}
           fill={collapse.projects}
           onSelect={setViewKey}
+          query={sidebarSearching ? sidebarFind : ""}
           onChange={setCatalog}
           countMove={(before, after) => localRuleCounts(before, after, dueIds, (request) => api.listPage(request), new Date())}
           onDuplicateState={(from, to) => {
@@ -1254,6 +1283,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
             });
           }}
         />
+        {!(sidebarSearching && shownProjects.length === 0) && (
         <section
           aria-labelledby="projects-heading"
           className={`mt-4 flex flex-col px-2 text-sm ${collapse.projects ? "" : "min-h-0 flex-1"}`}
@@ -1262,7 +1292,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
             id="projects-heading"
             icon={<FolderIcon size={14} />}
             label="Projects"
-            collapsed={collapse.projects}
+            collapsed={collapse.projects && !sidebarSearching}
             hint={knownTotal(activeProjects.map((project) => projectCounts[project.id] ?? null))}
             onToggle={() => setCollapse((current) => ({ ...current, projects: !current.projects }))}
             controls={
@@ -1278,8 +1308,8 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
               </Tooltip>
             }
           />
-          {!collapse.projects && <div className="flex min-h-0 min-w-0 flex-col gap-0.5 overflow-auto">
-            {activeProjects.map((project) => (
+          {(!collapse.projects || sidebarSearching) && (!sidebarSearching || shownProjects.length > 0) && <div className="flex min-h-0 min-w-0 flex-col gap-0.5 overflow-auto">
+            {shownProjects.map((project) => (
               <ProjectRow
                 key={project.id}
                 name={project.name}
@@ -1289,6 +1319,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                 menuOpen={projectMenu?.id === project.id}
                 flash={flash === project.id}
                 projectId={project.id}
+                query={sidebarSearching ? sidebarFind : ""}
                 onSelect={() => setViewKey(`project:${project.id}`)}
                 onMenu={(x, y, anchor) => openProjectMenu(project.id, x, y, anchor)}
                 onDropPrs={(ids) => void linkPrs(project.id, ids)}
@@ -1367,6 +1398,12 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
             )
           )}
         </section>
+        )}
+        {sidebarSearching && sidebarMatchCount === 0 && (
+          <p role="status" className="px-4 py-2 text-xs text-slate-500" data-testid="sidebar-no-matches">
+            No matches
+          </p>
+        )}
         <footer className="relative border-t border-slate-800 px-2 py-2 text-sm">
           <div className={`${FOOTER_ROW} -ml-2`}>
             <div className="min-w-0 flex-1">

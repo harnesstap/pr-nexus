@@ -140,6 +140,13 @@ const prLinkDir = prLinkFlag === -1 ? null : process.argv[prLinkFlag + 1];
 if (prLinkFlag !== -1 && !prLinkDir) {
   throw new Error("--pr-link needs an output directory");
 }
+// `--sidebar-search <dir>` saves the sidebar header search (sidebar-search-*.png):
+// the collapsed icon, the open box filtered by a query, and no matches.
+const sidebarSearchFlag = process.argv.indexOf("--sidebar-search");
+const sidebarSearchDir = sidebarSearchFlag === -1 ? null : process.argv[sidebarSearchFlag + 1];
+if (sidebarSearchFlag !== -1 && !sidebarSearchDir) {
+  throw new Error("--sidebar-search needs an output directory");
+}
 const sidebarTreeFlag = process.argv.indexOf("--sidebar-tree");
 const sidebarTreeDir = sidebarTreeFlag === -1 ? null : process.argv[sidebarTreeFlag + 1];
 if (sidebarTreeFlag !== -1 && !sidebarTreeDir) {
@@ -815,6 +822,9 @@ async function reviewOpenShots(browser, dir) {
 let browser;
 try {
   browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" });
+  if (sidebarSearchDir) {
+    await sidebarSearchShots(browser, resolve(sidebarSearchDir));
+  }
   if (sidebarTreeDir) {
     await sidebarTreeShots(browser, resolve(sidebarTreeDir));
     await browser.close();
@@ -1382,6 +1392,41 @@ async function expectBusy(block, busy) {
   if ((value === "true") !== busy) {
     throw new Error(`Refresh aria-busy is ${value}, expected ${busy}`);
   }
+}
+
+async function sidebarSearchShots(browser, dir) {
+  mkdirSync(dir, { recursive: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  page.on("pageerror", (err) => console.error("page error:", err.message));
+  await page.addInitScript(() => {
+    globalThis.__sidebarTree = true;
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "Drafts", exact: true }).waitFor();
+  await page.mouse.move(900, 500);
+  const clip = { x: 0, y: 0, width: 300, height: 560 };
+  await page.screenshot({ path: resolve(dir, "sidebar-search-icon.png"), clip });
+  console.log("wrote sidebar-search-icon.png");
+  const icon = page.getByRole("button", { name: "Search views and projects", exact: true });
+  if ((await icon.count()) === 0) {
+    await page.close();
+    return;
+  }
+  await icon.click();
+  const box = page.getByRole("textbox", { name: "Search views and projects" });
+  await box.waitFor();
+  await box.fill("re");
+  await page.waitForTimeout(300);
+  await page.mouse.move(900, 500);
+  await page.screenshot({ path: resolve(dir, "sidebar-search-query.png"), clip });
+  console.log("wrote sidebar-search-query.png");
+  await box.fill("zzz");
+  await page.getByText("No matches", { exact: true }).waitFor();
+  await page.waitForTimeout(300);
+  await page.mouse.move(900, 500);
+  await page.screenshot({ path: resolve(dir, "sidebar-search-none.png"), clip });
+  console.log("wrote sidebar-search-none.png");
+  await page.close();
 }
 
 async function sidebarTreeShots(browser, dir) {
