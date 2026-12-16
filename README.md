@@ -84,6 +84,7 @@ The MCP server is off by default. To turn it on, open **Settings → MCP server*
 - send Slack messages, including review requests for several PRs at once (`request_reviews`);
 - create Slack canvases (`slack_create_canvas`), for example a list of PRs waiting for review. It needs the `canvases:write` scope, so sign in to the workspace again after updating.
 - edit a Slack message you posted (`slack_update_message`). Slack's MCP server can't edit messages, so PR Nexus calls Slack's `chat.update` directly with the same sign-in.
+- take back an emoji reaction you added (`slack_remove_reaction`). Slack's MCP server can only add reactions, so PR Nexus calls Slack's `reactions.remove` directly with the same sign-in; no new scope.
 - save a Slack draft (`slack_send_message_draft`). Slack keeps one draft per channel and offers no way to delete one, so when the channel already has a draft the agent is told to ask you to delete or send it from Drafts & Sent in Slack.
 - schedule a Slack message (`slack_schedule_message`), list what is still scheduled (`slack_list_scheduled_messages`) and cancel one (`slack_delete_scheduled_message`). Slack's MCP server can't list or cancel, so PR Nexus calls Slack's `chat.scheduleMessage`, `chat.scheduledMessages.list` and `chat.deleteScheduledMessage` directly with the same sign-in; no new scope. Slack lists only messages scheduled this way, not ones you scheduled in the Slack app, and refuses to cancel one due within a minute.
 

@@ -261,13 +261,32 @@ struct Failure {
     error: Option<String>,
 }
 
-/// One Web API call with the grant under `key`; Slack's reply when `ok`.
 fn call(
     web_api_base: &str,
     vault: &Vault,
     key: &str,
     method: &str,
     body: &Value,
+) -> Result<Value, ProviderError> {
+    post(
+        web_api_base,
+        vault,
+        key,
+        method,
+        body,
+        |code, retry_after| map_error(method, code, retry_after),
+    )
+}
+
+/// One Web API call with the grant under `key`; Slack's reply when `ok`,
+/// else its `error` code and `Retry-After` through `refused`.
+pub(super) fn post(
+    web_api_base: &str,
+    vault: &Vault,
+    key: &str,
+    method: &str,
+    body: &Value,
+    refused: impl Fn(&str, Option<i64>) -> ProviderError,
 ) -> Result<Value, ProviderError> {
     let token = access_token(vault, key)?;
     let client = reqwest::blocking::Client::builder()
@@ -295,8 +314,7 @@ fn call(
     })?;
     if reply.get("ok").and_then(Value::as_bool) != Some(true) {
         let failure: Failure = serde_json::from_value(reply).unwrap_or(Failure { error: None });
-        return Err(map_error(
-            method,
+        return Err(refused(
             failure.error.as_deref().unwrap_or("unknown_error"),
             retry_after,
         ));

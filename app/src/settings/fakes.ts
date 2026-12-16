@@ -151,6 +151,7 @@ export const SAMPLE_MCP_TOOLS: McpToolInfo[] = [
     ["slack_delete_scheduled_message", "Cancel a message scheduled for later."],
     ["slack_send_message_draft", "Save a draft without sending it."],
     ["slack_add_reaction", "Add an emoji reaction to a message."],
+    ["slack_remove_reaction", "Remove the user's own emoji reaction from a message."],
     ["slack_get_proposal", "The state of a send this session asked for."],
     ["request_reviews", "Ask for reviews of the user's open pull requests on Slack."],
   ]),

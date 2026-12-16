@@ -1959,6 +1959,125 @@ fn editing_messages_defaults_on() {
     );
 }
 
+// Removing a reaction (SPEC §10.1.3): `reactions.remove` behind the same
+// proposals, with slack_add_reaction's arguments.
+
+fn unreact() -> Value {
+    json!({
+        "workspace": "acme",
+        "channel_id": ACME_CHANNEL,
+        "message_ts": "1700000000.000100",
+        "emoji": "eyes",
+    })
+}
+
+#[test]
+fn a_reaction_removal_waits_for_approval_then_goes_out_once() {
+    let (env, calls) = sending(&[], false);
+    let out = call(&env, "slack_remove_reaction", unreact()).unwrap();
+    assert_eq!(out["status"], "pending", "{out}");
+    assert_eq!(out["held"]["reason"], "not_listed");
+    assert!(writes(&calls).is_empty(), "nothing reaches Slack first");
+
+    let id = out["proposal_id"].as_u64().unwrap();
+    let sent = super::sends::decide(&env.state, id, true).unwrap();
+    assert_eq!(sent.status, super::sends::Status::Sent, "{:?}", sent.error);
+    let made = writes(&calls);
+    assert_eq!(made.len(), 1);
+    let (domain, tool, args) = &made[0];
+    assert_eq!(
+        (domain.as_str(), tool.as_str()),
+        ("acme", "slack_remove_reaction")
+    );
+    assert_eq!(
+        Value::Object(args.clone()),
+        json!({ "channel_id": "C0ACME0001", "message_ts": "1700000000.000100", "emoji": "eyes" })
+    );
+    assert_eq!(
+        sent.link.as_deref(),
+        Some("https://acme.slack.com/archives/C0ACME0001/p1700000000000100")
+    );
+}
+
+#[test]
+fn a_reaction_removal_follows_the_send_mode_and_the_workspace() {
+    let (env, calls) = sending(&[ACME_CHANNEL], false);
+    let out = call(&env, "slack_remove_reaction", unreact()).unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    assert_eq!(out["auto_sent"], true);
+    assert_eq!(writes(&calls).len(), 1);
+
+    with_mode(&env, SlackSendMode::ApproveAll);
+    let held = call(&env, "slack_remove_reaction", unreact()).unwrap();
+    assert_eq!(held["held"]["reason"], "approve_all");
+
+    with_mode(&env, SlackSendMode::Automatic);
+    for (field, value) in [
+        ("workspace", json!("all")),
+        ("channel_id", json!(LABS_CHANNEL)),
+    ] {
+        let mut args = unreact();
+        args[field] = value;
+        let err = call(&env, "slack_remove_reaction", args).unwrap_err();
+        assert_eq!(err.kind, "validation", "{field}: {}", err.message);
+    }
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn a_reaction_removal_is_confirmed_in_the_agent() {
+    let (env, calls) = sending(&[], false);
+    let ask = asking(Answer::Accept);
+    let out = super::session::with(
+        Caller {
+            session: Some("s1".into()),
+            client: Some("acme-agent".into()),
+            ask: Some(ask.clone() as Arc<dyn Ask>),
+        },
+        || call(&env, "slack_remove_reaction", unreact()),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    let shown = ask.shown.lock().unwrap();
+    assert!(
+        shown[0].starts_with("Remove this Slack reaction as you?"),
+        "{}",
+        shown[0]
+    );
+    assert!(
+        shown[0].contains("Reaction: :eyes: on message 1700000000.000100"),
+        "{}",
+        shown[0]
+    );
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn reaction_removal_errors_say_what_to_do() {
+    use pr_nexus_providers::slack_mcp::reactions::map_error;
+    type Case = (fn() -> ProviderError, &'static str, &'static [&'static str]);
+    let cases: [Case; 2] = [
+        (
+            || map_error("missing_scope", None),
+            "forbidden",
+            &["`reactions:write`", "Sign in again"],
+        ),
+        (|| map_error("message_not_found", None), "api", &["deleted"]),
+    ];
+    for (error, kind, words) in cases {
+        let env = env(&[ACME, GRID_TEAM], Arc::new(EditRefused(error)));
+        let mut settings = config::load(&env.state.store).unwrap();
+        settings.slack_sends = true;
+        settings.slack_send_mode = SlackSendMode::Automatic;
+        config::save(&env.state.store, &settings).unwrap();
+        let err = call(&env, "slack_remove_reaction", unreact()).unwrap_err();
+        assert_eq!(err.kind, kind, "{}", err.message);
+        for word in words {
+            assert!(err.message.contains(word), "{kind}: {}", err.message);
+        }
+    }
+}
+
 fn schedule() -> Value {
     json!({
         "workspace": "acme",

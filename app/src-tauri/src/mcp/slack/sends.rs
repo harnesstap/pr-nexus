@@ -1,5 +1,5 @@
 //! Slack writes agents ask for: send, schedule, cancel a scheduled message,
-//! draft, react, create a canvas, edit a message (SPEC §10.1.3).
+//! draft, react, take a reaction back, create a canvas, edit a message (SPEC §10.1.3).
 //!
 //! Each call names its workspace and becomes a [`Proposal`]. Whether it
 //! waits for the user follows [`SlackSendMode`]: `approve_all` holds every
@@ -202,6 +202,19 @@ pub fn send_tools() -> Vec<ToolSpec> {
             |state, args| propose::<ReactionArgs>(state, args, "slack_add_reaction"),
         ),
         spec(
+            REMOVE_REACTION,
+            "Remove a Slack reaction",
+            leak(format!(
+                "Remove the user's own emoji reaction (name without colons) from the message \
+                    `message_ts`, such as one added with slack_add_reaction. Other people's \
+                    reactions can't be removed. If the user has no such reaction there, the call \
+                    still succeeds and `result` says so. Slack's MCP server has no such tool, so \
+                    PR Nexus calls Slack's reactions.remove with the user's own sign-in.{AFTER}"
+            )),
+            schema_for_type::<ReactionArgs>,
+            |state, args| propose::<ReactionArgs>(state, args, REMOVE_REACTION),
+        ),
+        spec(
             CREATE_CANVAS,
             "Create a Slack canvas",
             leak(format!(
@@ -232,7 +245,7 @@ pub fn send_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "slack_get_proposal",
             title: "Check a Slack send",
-            description: "The state of a send, schedule, cancelled schedule, draft, reaction, canvas or edit this session asked for: \
+            description: "The state of a send, schedule, cancelled schedule, draft, reaction, removed reaction, canvas or edit this session asked for: \
                 `pending` (waiting for the user), `sent` (with Slack's reply in `result`), `failed` \
                 (Slack's error) or `rejected` by the user.",
             capability: Capability::SlackSends,
@@ -258,6 +271,10 @@ pub const SCHEDULE_MESSAGE: &str = "slack_schedule_message";
 /// Cancels a scheduled message with the Web API `chat.deleteScheduledMessage`.
 pub const DELETE_SCHEDULED: &str = "slack_delete_scheduled_message";
 
+/// Removes the user's own reaction with the Web API `reactions.remove`:
+/// Slack's MCP server can only add one.
+pub const REMOVE_REACTION: &str = "slack_remove_reaction";
+
 /// Lists the pending scheduled messages with `chat.scheduledMessages.list`.
 /// A read tool (see [`super::scheduled`]), answered by the Web API too.
 pub const LIST_SCHEDULED: &str = "slack_list_scheduled_messages";
@@ -267,7 +284,7 @@ pub const LIST_SCHEDULED: &str = "slack_list_scheduled_messages";
 pub fn web_api_tool(tool: &str) -> bool {
     matches!(
         tool,
-        UPDATE_MESSAGE | SCHEDULE_MESSAGE | DELETE_SCHEDULED | LIST_SCHEDULED
+        UPDATE_MESSAGE | SCHEDULE_MESSAGE | DELETE_SCHEDULED | LIST_SCHEDULED | REMOVE_REACTION
     )
 }
 
@@ -880,7 +897,7 @@ pub(super) fn send_scope(tool: &str) -> Option<&'static str> {
         | DELETE_SCHEDULED
         | "slack_send_message_draft"
         | UPDATE_MESSAGE => Some("chat:write"),
-        "slack_add_reaction" => Some("reactions:write"),
+        "slack_add_reaction" | REMOVE_REACTION => Some("reactions:write"),
         CREATE_CANVAS => Some("canvases:write"),
         _ => None,
     }

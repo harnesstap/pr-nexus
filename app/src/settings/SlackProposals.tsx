@@ -21,6 +21,7 @@ const VERB: Record<string, string> = {
   slack_delete_scheduled_message: "Cancel scheduled",
   slack_send_message_draft: "Draft",
   slack_add_reaction: "React",
+  slack_remove_reaction: "Remove reaction",
   request_reviews: "Request review",
   slack_create_canvas: "Create canvas",
   slack_update_message: "Edit",

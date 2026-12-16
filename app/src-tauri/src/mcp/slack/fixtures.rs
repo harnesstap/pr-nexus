@@ -128,6 +128,8 @@ pub fn reply(domain: &str, tool: &str, arguments: &JsonObject) -> Result<String,
             "channel_link": format!("https://app.slack.com/client/T0{u}01/{c}", c = arguments.get("channel_id").and_then(|c| c.as_str()).unwrap_or_default(), u = up(d)),
         }),
         "slack_add_reaction" => json!({ "result": "Reaction added." }),
+        // Answered by `reactions.remove` in the app; the same words here.
+        "slack_remove_reaction" => json!({ "result": super::upstream::removed_sentence(true) }),
         // Answered by `chat.update` in the app; same shape here.
         "slack_update_message" => json!({
             "ok": true,

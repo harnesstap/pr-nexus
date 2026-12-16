@@ -861,6 +861,7 @@ fn the_settings_catalog_is_the_registry() {
         "request_reviews",
         "slack_add_reaction",
         "slack_get_proposal",
+        "slack_remove_reaction",
         "slack_schedule_message",
         "slack_send_message",
         "slack_send_message_draft",
