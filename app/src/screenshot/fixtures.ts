@@ -678,3 +678,18 @@ export function followUpLabelScene(): SearchRow[] {
     }),
   ];
 }
+
+/**
+ * To review rows for the "Exclude my PRs" screenshots: reviews asked of ada,
+ * plus two of ada's own PRs where her team was asked to review (involvement 3).
+ */
+export const excludeRows: SearchRow[] = [
+  ...rows,
+  row({ id: 21, number: 517, title: "Split the checkout totals into subtotal and tax rows", repo: "acme/storefront", author_login: "lee", involvement: 2, project_ids: [1] }),
+  row({ id: 22, number: 204, title: "Retry failed payout webhooks with backoff", repo: "acme-labs/payments", author_login: "grace", involvement: 2, project_ids: [3] }),
+  row({ id: 23, number: 88, title: "Cache the catalog feed for five minutes", repo: "acme-labs/catalog", author_login: "kim", involvement: 2 }),
+  row({ id: 24, number: 491, title: "Add saved addresses to the account page", repo: "acme/storefront", author_login: "ada", involvement: 3, project_ids: [1],
+    pending_reviewers: [{ kind: "team", login: "acme/web-platform", name: "Web platform", avatar_url: null }] as SearchRow["pending_reviewers"] }),
+  row({ id: 25, number: 209, title: "Log payout ids on webhook retries", repo: "acme-labs/payments", author_login: "ada", involvement: 3, project_ids: [3],
+    pending_reviewers: [{ kind: "team", login: "acme-labs/payments", name: "Payments", avatar_url: null }] as SearchRow["pending_reviewers"] }),
+];

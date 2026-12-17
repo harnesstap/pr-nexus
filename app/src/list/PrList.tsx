@@ -37,6 +37,8 @@ import {
   visibleSelection,
   renameError,
   resetFilters,
+  excludeMyPrsOn,
+  inReviewScope,
   threadsLabel,
   toggleParent,
   type CheckState,
@@ -112,6 +114,8 @@ interface Props {
   viewRule?: string;
   /** GitHub login for the Me assignee filter. */
   viewerLogin?: string;
+  /** Built-in parent of the current custom view, if any. */
+  viewParent?: string | null;
   /** Pull requests whose bump is due. `bump:due` reads these. */
   dueIds?: number[];
   /** Saved names for sidebar views, so a rename shows in the title. */
@@ -260,6 +264,7 @@ export function PrList({
   viewKey,
   viewRule = "",
   viewerLogin = "",
+  viewParent = null,
   dueIds,
   viewTitles,
   view,
@@ -382,11 +387,12 @@ export function PrList({
       view_rule: viewRule,
       due_ids: dueIds,
       viewer_login: viewerLogin,
+      view_parent: viewParent,
       pr_link: debouncedLink
         ? { owner: debouncedLink.link.owner, name: debouncedLink.link.name, number: debouncedLink.link.number, exact: debouncedLink.exact }
         : null,
     }),
-    [viewKey, view.grouping, view.ordering, view.direction, view.filters, debounced, debouncedLink, collapsedKeys, githubIds, githubAnyState, sla.hours, sla.workingDays, viewRule, dueIds, viewerLogin],
+    [viewKey, view.grouping, view.ordering, view.direction, view.filters, debounced, debouncedLink, collapsedKeys, githubIds, githubAnyState, sla.hours, sla.workingDays, viewRule, dueIds, viewerLogin, viewParent],
   );
   const list = usePagedList(loadPage, params, version, now);
   // To review also asks GitHub for matches past the loaded window.
@@ -886,6 +892,7 @@ export function PrList({
               unassigned={page?.unassigned ?? 0}
               viewerLogin={viewerLogin}
               viewRule={viewRule}
+              reviewScope={inReviewScope(viewKey, viewParent)}
               menu={menu}
               setMenu={setMenu}
               onViewChange={onViewChange}
@@ -1925,6 +1932,7 @@ function FilterMenu({
   unassigned,
   viewerLogin,
   viewRule,
+  reviewScope,
   menu,
   setMenu,
   onViewChange,
@@ -1938,6 +1946,8 @@ function FilterMenu({
   unassigned: number;
   viewerLogin: string;
   viewRule: string;
+  /** To review or one of its sub-views: "Exclude my PRs" is offered and on by default. */
+  reviewScope: boolean;
   menu: string | null;
   setMenu: (menu: string | null) => void;
   onViewChange: (view: SavedView) => void;
@@ -2032,6 +2042,7 @@ function FilterMenu({
             unassigned={unassigned}
             viewerLogin={viewerLogin}
             viewRule={viewRule}
+            reviewScope={reviewScope}
             menu={menu}
             setMenu={setMenu}
             onViewChange={onViewChange}
@@ -2118,6 +2129,7 @@ function FilterChoices({
   unassigned,
   viewerLogin,
   viewRule,
+  reviewScope,
   menu,
   setMenu,
   onViewChange,
@@ -2130,6 +2142,7 @@ function FilterChoices({
   unassigned: number;
   viewerLogin: string;
   viewRule: string;
+  reviewScope: boolean;
   menu: string;
   setMenu: (menu: string | null) => void;
   onViewChange: (view: SavedView) => void;
@@ -2222,6 +2235,16 @@ function FilterChoices({
           selected={view.filters.slack}
           onToggle={(id) => onViewChange({ ...view, filters: { ...view.filters, slack: toggleValue(view.filters.slack, id) } })}
         />
+      )}
+      {reviewScope && (
+        <label className="mt-1 flex items-center gap-2 px-1">
+          <input
+            type="checkbox"
+            checked={excludeMyPrsOn(view.filters, reviewScope)}
+            onChange={() => onViewChange({ ...view, filters: { ...view.filters, exclude_my_prs: !excludeMyPrsOn(view.filters, reviewScope) } })}
+          />
+          Exclude my PRs
+        </label>
       )}
       <label className="mt-1 flex items-center gap-2 px-1">
         <input

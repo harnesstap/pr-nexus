@@ -71,6 +71,11 @@ pub struct FiltersDto {
     /// No assignee. ORs with [`Self::assignees`].
     #[serde(default)]
     pub unassigned: bool,
+    /// Hide pull requests the viewer wrote. `None` (never chosen, or a view
+    /// saved before this filter existed) means on in To review and its
+    /// sub-views, and off everywhere else.
+    #[serde(default)]
+    pub exclude_my_prs: Option<bool>,
 }
 
 impl FiltersDto {
@@ -139,6 +144,10 @@ pub struct PageRequest {
     /// GitHub login for `assignee:@me`. Empty leaves `@me` unmatched.
     #[serde(default)]
     pub viewer_login: String,
+    /// The built-in view a custom view sits under (`mine` or `to_review`).
+    /// Lets a sub-view of To review default to hiding the viewer's own PRs.
+    #[serde(default)]
+    pub view_parent: Option<String>,
     /// A pull request URL or `owner/repo#n` from the search field.
     /// `exact` ignores the view rule and the open/archived scope.
     #[serde(default)]
@@ -314,7 +323,9 @@ pub fn page(
     request: &PageRequest,
     search: Option<&HashSet<i64>>,
 ) -> PageDto {
-    let resolved = resolve_viewer(&request.filters, &request.viewer_login);
+    let mut resolved = resolve_viewer(&request.filters, &request.viewer_login);
+    resolved.exclude_my_prs = Some(excludes_own(request, &resolved));
+    let resolved = resolved;
     let filters = &resolved;
     let now_ms = request.now.timestamp_millis();
     let live = displayed(projects, filters);
@@ -374,7 +385,7 @@ pub fn page(
         scoped
             .iter()
             .copied()
-            .filter(|item| passes_menu(item, filters, now_ms))
+            .filter(|item| passes_menu(item, filters, now_ms, &request.viewer_login))
             .filter(|item| search.is_none_or(|ids| ids.contains(&item.row.id)))
             .filter(|item| {
                 narrow.as_ref().is_none_or(|link| {
@@ -387,17 +398,7 @@ pub fn page(
     let elsewhere = if exact.is_some() {
         None
     } else {
-        search.map(|ids| {
-            elsewhere(
-                items,
-                &request.view_key,
-                &member,
-                &live_ids,
-                filters,
-                now_ms,
-                ids,
-            )
-        })
+        search.map(|ids| elsewhere(items, request, &member, &live_ids, filters, now_ms, ids))
     };
     let mut shown: Vec<&Item> = if exact.is_some() {
         matched
@@ -517,7 +518,7 @@ pub fn page(
     for item in items {
         *orgs.entry(item.row.owner.as_str()).or_default() += 1;
     }
-    let people = people_choices(&scoped, filters, search, now_ms);
+    let people = people_choices(&scoped, filters, search, now_ms, &request.viewer_login);
 
     PageDto {
         entries,
@@ -541,14 +542,14 @@ pub fn page(
                 count,
             })
             .collect(),
-        repos: repo_choices(&scoped, filters, search, now_ms),
+        repos: repo_choices(&scoped, filters, search, now_ms, &request.viewer_login),
         teams: people.teams,
         no_team: people.no_team,
         assignees: people.assignees,
         unassigned: people.unassigned,
         quick,
-        attention: attention_count(&scoped, filters, search, now_ms),
-        snoozed_count: snoozed_count(&viewed, filters, search, now_ms),
+        attention: attention_count(&scoped, filters, search, now_ms, &request.viewer_login),
+        snoozed_count: snoozed_count(&viewed, filters, search, now_ms, &request.viewer_login),
         elsewhere,
     }
 }
@@ -567,13 +568,14 @@ fn attention_count(
     filters: &FiltersDto,
     search: Option<&HashSet<i64>>,
     now_ms: i64,
+    viewer: &str,
 ) -> usize {
     let mut cleared = filters.clone();
     cleared.unread = false;
     scoped
         .iter()
         .filter(|item| {
-            passes_menu(item, &cleared, now_ms)
+            passes_menu(item, &cleared, now_ms, viewer)
                 && search.is_none_or(|ids| ids.contains(&item.row.id))
                 && filters
                     .quick
@@ -589,12 +591,13 @@ fn snoozed_count(
     filters: &FiltersDto,
     search: Option<&HashSet<i64>>,
     now_ms: i64,
+    viewer: &str,
 ) -> usize {
     viewed
         .iter()
         .filter(|item| {
             item.row.snoozed
-                && passes_menu(item, filters, now_ms)
+                && passes_menu(item, filters, now_ms, viewer)
                 && search.is_none_or(|ids| ids.contains(&item.row.id))
                 && filters
                     .quick
@@ -742,13 +745,15 @@ const NAV_VIEWS: [&str; 2] = ["mine", "to_review"];
 /// `member` is the view's own membership, the same test the page uses.
 fn elsewhere(
     items: &[Item],
-    view_key: &str,
+    request: &PageRequest,
     member: &dyn Fn(&ListRow) -> bool,
     live_ids: &HashSet<i64>,
     filters: &FiltersDto,
     now_ms: i64,
     search: &HashSet<i64>,
 ) -> Elsewhere {
+    let view_key = request.view_key.as_str();
+    let viewer = request.viewer_login.as_str();
     let found: Vec<&Item> = items
         .iter()
         .filter(|item| !item.row.hidden && search.contains(&item.row.id))
@@ -767,7 +772,7 @@ fn elsewhere(
         })
         .collect();
     let passes = |item: &Item| {
-        passes_menu(item, filters, now_ms)
+        passes_menu(item, filters, now_ms, viewer)
             && filters
                 .quick
                 .as_deref()
@@ -829,6 +834,7 @@ fn repo_choices(
     filters: &FiltersDto,
     search: Option<&HashSet<i64>>,
     now_ms: i64,
+    viewer: &str,
 ) -> Vec<OrgCount> {
     let mut cleared = filters.clone();
     cleared.repos.clear();
@@ -849,7 +855,7 @@ fn repo_choices(
             .or_insert((trimmed.to_owned(), usize::from(hit)));
     };
     for item in scoped {
-        let hit = passes_menu(item, &cleared, now_ms)
+        let hit = passes_menu(item, &cleared, now_ms, viewer)
             && search.is_none_or(|ids| ids.contains(&item.row.id))
             && filters
                 .quick
@@ -866,8 +872,25 @@ fn repo_choices(
         .collect()
 }
 
-fn passes_menu(item: &Item, filters: &FiltersDto, now_ms: i64) -> bool {
+/// Whether this page hides the viewer's own pull requests.
+fn excludes_own(request: &PageRequest, filters: &FiltersDto) -> bool {
+    let review_scope = request.view_key == "to_review"
+        || (request.view_key.starts_with("custom:")
+            && request.view_parent.as_deref() == Some("to_review"));
+    review_scope && filters.exclude_my_prs.unwrap_or(true)
+}
+
+/// A pull request the viewer wrote, by involvement or by login.
+fn own_row(row: &ListRow, viewer: &str) -> bool {
+    row.involvement & AUTHOR != 0
+        || (!viewer.is_empty() && row.author_login.eq_ignore_ascii_case(viewer))
+}
+
+fn passes_menu(item: &Item, filters: &FiltersDto, now_ms: i64, viewer: &str) -> bool {
     let row = &item.row;
+    if filters.exclude_my_prs == Some(true) && own_row(row, viewer) {
+        return false;
+    }
     if filters.starred && !row.starred {
         return false;
     }
@@ -978,6 +1001,7 @@ fn people_choices(
     filters: &FiltersDto,
     search: Option<&HashSet<i64>>,
     now_ms: i64,
+    viewer: &str,
 ) -> PeopleChoices {
     let mut team_filters = filters.clone();
     team_filters.teams.clear();
@@ -986,7 +1010,7 @@ fn people_choices(
     assignee_filters.assignees.clear();
     assignee_filters.unassigned = false;
     let passes = |item: &&Item, menu: &FiltersDto| {
-        passes_menu(item, menu, now_ms)
+        passes_menu(item, menu, now_ms, viewer)
             && search.is_none_or(|ids| ids.contains(&item.row.id))
             && filters
                 .quick
@@ -1741,6 +1765,7 @@ mod tests {
             view_rule: String::new(),
             due_ids: Vec::new(),
             viewer_login: String::new(),
+            view_parent: None,
             pr_link: None,
         }
     }
@@ -2242,6 +2267,8 @@ mod tests {
         let keys = |view: &str| -> Vec<String> {
             let mut request = request("project");
             request.view_key = view.into();
+            // These rows are the viewer's own, which To review hides by default.
+            request.filters.exclude_my_prs = Some(false);
             page(&items, &projects, &request, None)
                 .sections
                 .into_iter()
@@ -2805,5 +2832,57 @@ mod tests {
         assert_eq!(place.size, 3);
         assert!(!place.blocking);
         assert_eq!(place.parent_number, Some(10));
+    }
+
+    #[test]
+    fn exclude_my_prs_defaults_on_in_to_review_and_its_sub_views() {
+        let mut theirs = item(1, &[], 1);
+        theirs.row.involvement = REVIEW_REQUESTED;
+        theirs.row.author_login = "lee".into();
+        let mut own = item(2, &[], 2);
+        own.row.involvement = AUTHOR | REVIEW_REQUESTED;
+        own.row.author_login = "Octo".into();
+        let items = [theirs, own];
+
+        let mut review = request("none");
+        review.view_key = "to_review".into();
+        assert_eq!(ids(&page(&items, &[], &review, None)), vec![1]);
+
+        review.filters.exclude_my_prs = Some(false);
+        assert_eq!(ids(&page(&items, &[], &review, None)), vec![1, 2]);
+
+        let mut child = request("none");
+        child.view_key = "custom:1".into();
+        child.view_parent = Some("to_review".into());
+        child.view_rule = "is:open review-requested:@me".into();
+        child.viewer_login = "octo".into();
+        assert_eq!(ids(&page(&items, &[], &child, None)), vec![1]);
+
+        child.view_parent = Some("mine".into());
+        assert_eq!(ids(&page(&items, &[], &child, None)), vec![1, 2]);
+
+        let mut mine = request("none");
+        mine.view_key = "mine".into();
+        mine.filters.exclude_my_prs = Some(true);
+        assert_eq!(ids(&page(&items, &[], &mine, None)), vec![2]);
+    }
+
+    #[test]
+    fn exclude_my_prs_matches_the_author_login_without_the_author_flag() {
+        let mut own = item(3, &[], 1);
+        own.row.involvement = REVIEW_REQUESTED;
+        own.row.author_login = "OCTO".into();
+        let mut review = request("none");
+        review.view_key = "to_review".into();
+        review.viewer_login = "octo".into();
+        assert!(ids(&page(&[own], &[], &review, None)).is_empty());
+    }
+
+    #[test]
+    fn a_filter_payload_without_exclude_my_prs_reads_as_unset() {
+        let filters: FiltersDto = serde_json::from_str(r#"{"starred":false}"#).unwrap();
+        assert_eq!(filters.exclude_my_prs, None);
+        let off: FiltersDto = serde_json::from_str(r#"{"exclude_my_prs":false}"#).unwrap();
+        assert_eq!(off.exclude_my_prs, Some(false));
     }
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ProjectDto } from "../api";
-import { checkState, defaultView, filtersActive, resetFilters, toggleParent, type SavedView } from "./model";
+import { checkState, defaultView, filtersActive, parseViewState, resetFilters, toggleParent, type SavedView } from "./model";
 import { PAGE_SIZE, dayBounds, pageFromRows, pageIds, selectionCountText, summaryText, candidatesFromRows, type PageRequest, type SearchRow } from "./paging";
 import { MINE_QUERY } from "./viewRule";
 
@@ -83,7 +83,9 @@ test("rows outside live projects land in Unassigned, first in My PRs and last in
   const mine = pageFromRows(rows, [auth], request("mine", defaultView()));
   expect(mine.sections[0]).toMatchObject({ key: "unassigned", title: "Unassigned", project_id: null });
   expect(mine.sections.map((section) => section.key)).toEqual(["unassigned", "project:1"]);
-  const review = pageFromRows(rows, [auth], request("to_review", defaultView()));
+  const showing = defaultView();
+  showing.filters.exclude_my_prs = false;
+  const review = pageFromRows(rows, [auth], request("to_review", showing));
   expect(review.sections.map((section) => section.key)).toEqual(["project:1", "unassigned"]);
 });
 
@@ -508,3 +510,42 @@ test("list-sync rows that lost the org collapse the same slug into one filter ch
   expect(page.teams).toEqual([{ slug: "/platform", name: "Platform", count: 2 }]);
 });
 
+
+const reviewRows: SearchRow[] = [
+  row({ id: 11, title: "Review the login flow", involvement: 2, author_login: "lee" }),
+  row({ id: 12, title: "My own PR with a team request", involvement: 3, author_login: "Ada" }),
+  row({ id: 13, title: "Review the billing export", involvement: 2, author_login: "grace" }),
+];
+
+function listedIds(page: ReturnType<typeof pageFromRows>): number[] {
+  return pageIds(page.sections).sort((a, b) => a - b);
+}
+
+test("Exclude my PRs is on by default in To review and its sub-views, and off elsewhere", () => {
+  const me = { viewer_login: "ada" };
+  expect(listedIds(pageFromRows(reviewRows, [], request("to_review", defaultView(), "", me)))).toEqual([11, 13]);
+  expect(listedIds(pageFromRows(reviewRows, [], request("custom:1", defaultView(), "", { ...me, view_parent: "to_review", view_rule: "is:open review-requested:@me" })))).toEqual([11, 13]);
+  expect(listedIds(pageFromRows(reviewRows, [], request("mine", defaultView(), "", me)))).toEqual([12]);
+  const off = defaultView();
+  off.filters.exclude_my_prs = false;
+  expect(listedIds(pageFromRows(reviewRows, [], request("to_review", off, "", me)))).toEqual([11, 12, 13]);
+  const on = defaultView();
+  on.filters.exclude_my_prs = true;
+  expect(listedIds(pageFromRows(reviewRows, [], request("to_review", on, "", me)))).toEqual([11, 13]);
+});
+
+test("a saved To review config without Exclude my PRs reads as unset and hides my PRs", () => {
+  const saved = parseViewState(JSON.stringify({ filters: { starred: false, archived: false } }));
+  expect(saved.filters.exclude_my_prs).toBeNull();
+  expect(listedIds(pageFromRows(reviewRows, [], request("to_review", saved, "", { viewer_login: "ADA" })))).toEqual([11, 13]);
+  const off = parseViewState(JSON.stringify({ filters: { exclude_my_prs: false } }));
+  expect(off.filters.exclude_my_prs).toBe(false);
+});
+
+test("Exclude my PRs counts own PRs as hidden by filters while searching", () => {
+  const page = pageFromRows(reviewRows, [], request("to_review", defaultView(), "PR", { viewer_login: "ada" }));
+  expect(page.elsewhere?.filtered).toBe(1);
+  const off = defaultView();
+  off.filters.exclude_my_prs = false;
+  expect(pageFromRows(reviewRows, [], request("to_review", off, "PR", { viewer_login: "ada" })).elsewhere?.filtered).toBe(0);
+});

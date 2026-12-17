@@ -8,6 +8,8 @@ import {
   REVIEW_REQUESTED,
   filtersActive,
   normalizeSearch,
+  excludeMyPrsOn,
+  inReviewScope,
   passesMenu,
   quickMatches,
   QUICK_FILTERS,
@@ -65,6 +67,8 @@ export interface PageRequest {
   due_ids?: number[];
   /** GitHub login for `assignee:@me`. */
   viewer_login?: string;
+  /** Built-in parent of a custom view (`mine` or `to_review`), for the "Exclude my PRs" default. */
+  view_parent?: string | null;
   /**
    * A pull request URL or `owner/repo#n` from the search field.
    * `exact` means the field is only that link, so the view rule does not apply.
@@ -221,7 +225,7 @@ export function pageIds(sections: readonly PageSection[]): number[] {
 export function pageFromRows(rows: readonly SearchRow[], projects: readonly ProjectDto[], request: PageRequest): PageDto {
   const viewer = request.viewer_login ?? "";
   request = { ...request, viewer_login: viewer, filters: resolveViewer(request.filters, viewer) };
-  const filters = request.filters;
+  const filters = { ...request.filters, exclude_my_prs: inReviewScope(request.view_key, request.view_parent) && excludeMyPrsOn(request.filters, true) };
   const now = new Date(request.now);
   const githubIds = request.github_ids ?? null;
   const rule = analyzeViewRule(request.view_rule ?? "");
@@ -237,7 +241,7 @@ export function pageFromRows(rows: readonly SearchRow[], projects: readonly Proj
   const terms = exact ? [] : normalizeSearch(`${request.query} ${rule.text}`).split(/\s+/).filter((term) => term.length > 0);
   const matched = exact
     ? scoped
-    : scoped.filter((row) => passesMenu(row, filters, now) && matchesTerms(row, projects, terms) && (link === null || linkMatches(row, link)));
+    : scoped.filter((row) => passesMenu(row, filters, now, viewer) && matchesTerms(row, projects, terms) && (link === null || linkMatches(row, link)));
   const quick = Object.fromEntries(QUICK_FILTERS.map((key) => [key, matched.filter((row) => quickMatches(row, key)).length])) as Record<QuickFilter, number>;
   const shown = !exact && filters.quick ? matched.filter((row) => quickMatches(row, filters.quick as QuickFilter)) : matched;
 
@@ -307,12 +311,12 @@ export function pageFromRows(rows: readonly SearchRow[], projects: readonly Proj
     summary,
     in_view: scoped.length,
     orgs: [...orgCounts.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([name, count]) => ({ name, count })),
-    repos: repoChoices(scoped, filters, projects, terms, now),
-    ...peopleChoices(scoped, filters, projects, terms, now),
+    repos: repoChoices(scoped, filters, projects, terms, now, viewer),
+    ...peopleChoices(scoped, filters, projects, terms, now, viewer),
     quick,
-    attention: attentionCount(scoped, filters, projects, terms, now),
-    snoozed_count: snoozedCount(viewed, filters, projects, terms, now),
-    elsewhere: !exact && terms.length > 0 ? elsewhereFor(rows, projects, request, terms, now, member) : null,
+    attention: attentionCount(scoped, filters, projects, terms, now, viewer),
+    snoozed_count: snoozedCount(viewed, filters, projects, terms, now, viewer),
+    elsewhere: !exact && terms.length > 0 ? elsewhereFor(rows, projects, request, terms, now, member, viewer) : null,
   };
 }
 
@@ -321,13 +325,13 @@ function inAttention(row: ListRow, filters: Filters): boolean {
   return filters.snoozed ? row.snoozed : !row.snoozed;
 }
 
-function attentionCount(scoped: readonly SearchRow[], filters: Filters, projects: readonly ProjectDto[], terms: readonly string[], now: Date): number {
+function attentionCount(scoped: readonly SearchRow[], filters: Filters, projects: readonly ProjectDto[], terms: readonly string[], now: Date, viewer: string): number {
   const cleared = { ...filters, unread: false };
-  return scoped.filter((row) => passesMenu(row, cleared, now) && matchesTerms(row, projects, terms) && (!filters.quick || quickMatches(row, filters.quick)) && row.unread).length;
+  return scoped.filter((row) => passesMenu(row, cleared, now, viewer) && matchesTerms(row, projects, terms) && (!filters.quick || quickMatches(row, filters.quick)) && row.unread).length;
 }
 
-function snoozedCount(viewed: readonly SearchRow[], filters: Filters, projects: readonly ProjectDto[], terms: readonly string[], now: Date): number {
-  return viewed.filter((row) => row.snoozed && passesMenu(row, filters, now) && matchesTerms(row, projects, terms) && (!filters.quick || quickMatches(row, filters.quick))).length;
+function snoozedCount(viewed: readonly SearchRow[], filters: Filters, projects: readonly ProjectDto[], terms: readonly string[], now: Date, viewer: string): number {
+  return viewed.filter((row) => row.snoozed && passesMenu(row, filters, now, viewer) && matchesTerms(row, projects, terms) && (!filters.quick || quickMatches(row, filters.quick))).length;
 }
 
 /** First casing wins. A selected repository missing from the view stays, at count 0. */
@@ -344,10 +348,11 @@ function peopleChoices(
   projects: readonly ProjectDto[],
   terms: readonly string[],
   now: Date,
+  viewer: string,
 ): Pick<PageDto, "teams" | "no_team" | "assignees" | "unassigned"> {
   const teamFilters = { ...filters, teams: [], no_team: false };
   const assigneeFilters = { ...filters, assignees: [], unassigned: false };
-  const passes = (row: SearchRow, menu: Filters) => passesMenu(row, menu, now) && matchesTerms(row, projects, terms) && (!filters.quick || quickMatches(row, filters.quick));
+  const passes = (row: SearchRow, menu: Filters) => passesMenu(row, menu, now, viewer) && matchesTerms(row, projects, terms) && (!filters.quick || quickMatches(row, filters.quick));
   const teams = new Map<string, { slug: string; name: string; count: number }>();
   let noTeam = 0;
   for (const row of scoped) {
@@ -421,7 +426,7 @@ function peopleChoices(
   };
 }
 
-function repoChoices(scoped: readonly SearchRow[], filters: Filters, projects: readonly ProjectDto[], terms: readonly string[], now: Date): { name: string; count: number }[] {
+function repoChoices(scoped: readonly SearchRow[], filters: Filters, projects: readonly ProjectDto[], terms: readonly string[], now: Date, viewer: string): { name: string; count: number }[] {
   const cleared = { ...filters, repos: [] };
   const counts = new Map<string, { name: string; count: number }>();
   const touch = (name: string, hit: boolean) => {
@@ -438,7 +443,7 @@ function repoChoices(scoped: readonly SearchRow[], filters: Filters, projects: r
     }
   };
   for (const row of scoped) {
-    const hit = passesMenu(row, cleared, now) && matchesTerms(row, projects, terms) && (!filters.quick || quickMatches(row, filters.quick));
+    const hit = passesMenu(row, cleared, now, viewer) && matchesTerms(row, projects, terms) && (!filters.quick || quickMatches(row, filters.quick));
     touch(row.repo, hit);
   }
   for (const name of filters.repos) {
@@ -448,10 +453,10 @@ function repoChoices(scoped: readonly SearchRow[], filters: Filters, projects: r
 }
 
 /** `member` is the view's own membership, the same test the page uses. */
-function elsewhereFor(rows: readonly SearchRow[], projects: readonly ProjectDto[], request: PageRequest, terms: readonly string[], now: Date, member: (row: SearchRow) => boolean): Elsewhere {
-  const filters = request.filters;
+function elsewhereFor(rows: readonly SearchRow[], projects: readonly ProjectDto[], request: PageRequest, terms: readonly string[], now: Date, member: (row: SearchRow) => boolean, viewer: string): Elsewhere {
+  const filters = { ...request.filters, exclude_my_prs: inReviewScope(request.view_key, request.view_parent) && excludeMyPrsOn(request.filters, true) };
   const found = rows.filter((row) => !row.hidden && matchesTerms(row, projects, terms));
-  const passes = (row: SearchRow) => passesMenu(row, filters, now) && (!filters.quick || quickMatches(row, filters.quick));
+  const passes = (row: SearchRow) => passesMenu(row, filters, now, viewer) && (!filters.quick || quickMatches(row, filters.quick));
   const here = found.filter((row) => member(row) && inAttention(row, filters));
   return {
     views: NAV_VIEWS.filter((key) => key !== request.view_key).map((key) => ({

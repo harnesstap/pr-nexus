@@ -30,6 +30,7 @@ import {
   reviewAgeScene,
   followUpLabelScene,
   rows,
+  excludeRows,
   searchTargets,
   slackThreads,
   people,
@@ -190,7 +191,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   save_sidebar_collapse: (args) => args.collapse,
   list_page: (args) => {
     const scene = (window as { __prLinkScene?: string }).__prLinkScene;
-    const source = scene === "other" ? rows.map((row) => (row.number === 61 ? { ...row, involvement: 2 } : row)) : rows;
+    const source =
+      scene === "other"
+        ? rows.map((row) => (row.number === 61 ? { ...row, involvement: 2 } : row))
+        : (window as { __excludeMyPrs?: boolean }).__excludeMyPrs
+          ? excludeRows
+          : rows;
     return pageFromRows(source, projects, args.request as PageRequest);
   },
   lookup_pull_request: () => {
