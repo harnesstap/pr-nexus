@@ -1,3 +1,0 @@
-kind: Fixed
-body: "Pasting a pull request link into the search again no longer asks GitHub each time: a link read from GitHub is reused for 5 minutes, and if GitHub is rate limited or offline the copy read earlier is shown instead of an error. A detail refresh that hits a rate limit keeps showing the stored details"
-time: 2026-12-17T08:30:00Z

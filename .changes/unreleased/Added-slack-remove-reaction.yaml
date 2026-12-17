@@ -1,3 +1,0 @@
-kind: Added
-body: "Agents can take back an emoji reaction the user added (slack_remove_reaction). It takes the same arguments and follows the same approval settings as slack_add_reaction, and succeeds when there is nothing to remove. Slack's MCP server can only add reactions, so PR Nexus calls reactions.remove with the same sign-in; no new scope"
-time: 2026-12-16T12:00:00Z
