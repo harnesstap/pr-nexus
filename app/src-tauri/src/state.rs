@@ -165,6 +165,10 @@ pub struct AppState {
     pub owners: Mutex<HashMap<i64, OwnersEntry>>,
     /// Pull requests whose cached owners are being revalidated.
     pub owner_refresh: Mutex<HashSet<i64>>,
+    /// Pull requests opened from a search-field link but not in the lists,
+    /// keyed by profile and lowercased `owner/name#number`, with when they
+    /// were read from GitHub (see `services::pr_link`). Never stored.
+    pub pr_links: Mutex<HashMap<(String, String), crate::services::pr_link::CachedLink>>,
     /// One GitHub client per account and token, so detail and preview share
     /// the connection pool and the concurrency gate.
     pub github_clients: Mutex<HashMap<(i64, String), GithubClient>>,
@@ -240,6 +244,7 @@ impl AppState {
             channel_names: Mutex::new(HashMap::new()),
             owners: Mutex::new(HashMap::new()),
             owner_refresh: Mutex::new(HashSet::new()),
+            pr_links: Mutex::new(HashMap::new()),
             github_clients: Mutex::new(HashMap::new()),
             slack_cancel: Mutex::new(None),
             slack_tokens: Mutex::new(HashMap::new()),
