@@ -87,3 +87,39 @@ export function withTeam(target: ReviewTarget, workspaces: readonly SlackWorkspa
   const matches = workspaces.filter((ws) => ws.domain.toLowerCase() === target.workspace.toLowerCase());
   return matches.length === 1 ? { ...target, team_id: matches[0].team_id, workspace_name: target.workspace_name || matches[0].team_name } : target;
 }
+
+/** Opens the re-review dialog: one reviewer's, or the grouped one for every dismissed reviewer. */
+export type AskRereviewGroup = (row: ListRow, reviews: DismissedReview[]) => void;
+
+export const RereviewGroupContext = createContext<AskRereviewGroup | null>(null);
+
+export function useAskRereviewGroup(): AskRereviewGroup | null {
+  return useContext(RereviewGroupContext);
+}
+
+/** The chip label for several dismissed reviews: "4 approvals dismissed", "3 reviews dismissed", or "Re-review requested". */
+export function groupDismissedLabel(reviews: readonly Pick<DismissedReview, "previous_state" | "asked_at">[]): string {
+  if (reviews.length > 0 && reviews.every((review) => review.asked_at)) {
+    return "Re-review requested";
+  }
+  const approvals = reviews.every((review) => review.previous_state === "approved");
+  return `${reviews.length} ${approvals ? "approvals" : "reviews"} dismissed`;
+}
+
+/** The grouped button: counts only the reviewers not asked yet, unless all were. */
+export function groupAskLabel(reviews: readonly Pick<DismissedReview, "asked_at">[]): string {
+  const pending = reviews.filter((review) => !review.asked_at).length;
+  const count = pending > 0 ? pending : reviews.length;
+  return `Ask ${count} reviewer${count === 1 ? "" : "s"} to re-review`;
+}
+
+/**
+ * The shared bulk DM: no first name, so it reads the same for every
+ * recipient. "approval" only when every listed review was an approval.
+ */
+export function defaultBulkRereviewText(reviews: readonly Pick<DismissedReview, "previous_state">[], row: Pick<ListRow, "url" | "repo" | "number" | "title">): string {
+  const what = reviews.length > 0 && reviews.every((review) => review.previous_state === "approved") ? "approval" : "review";
+  const repo = row.repo.split("/").pop() ?? row.repo;
+  const label = linkText(`${repo}#${row.number} ${row.title}`);
+  return `Hi, your ${what} on [${label}](${row.url}) was dismissed after a new push. Could you take another look?`;
+}

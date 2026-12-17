@@ -110,6 +110,14 @@ const reviewOpenDir = reviewOpenFlag === -1 ? null : process.argv[reviewOpenFlag
 if (reviewOpenFlag !== -1 && !reviewOpenDir) {
   throw new Error("--review-open needs an output directory");
 }
+// `--bulk-rereview <dir>` saves the grouped re-review (bulk-rereview-*.png): the
+// list row, the detail header, and the grouped dialog in DM mode, with one
+// reviewer not matched on Slack yet, and with the review team selected.
+const bulkRereviewFlag = process.argv.indexOf("--bulk-rereview");
+const bulkRereviewDir = bulkRereviewFlag === -1 ? null : process.argv[bulkRereviewFlag + 1];
+if (bulkRereviewFlag !== -1 && !bulkRereviewDir) {
+  throw new Error("--bulk-rereview needs an output directory");
+}
 const rereviewFlag = process.argv.indexOf("--rereview");
 const rereviewDir = rereviewFlag === -1 ? null : process.argv[rereviewFlag + 1];
 if (rereviewFlag !== -1 && !rereviewDir) {
@@ -688,6 +696,61 @@ async function filterBarShots(browser, dir) {
   await shoot("filter-bar-sort.png", 1440, "author:me sort:created-asc", true);
 }
 
+async function bulkRereviewShots(browser, dir) {
+  mkdirSync(dir, { recursive: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  page.on("pageerror", (err) => console.error("page error:", err.message));
+  await page.addInitScript(() => {
+    globalThis.__bulkRereview = true;
+  });
+  await page.goto(url);
+  await page.getByRole("group", { name: "Quick filters" }).waitFor();
+  const title = "split the payment step into its own route";
+  const row = page.locator("article", { hasText: title }).first();
+  const chip = row.getByRole("button", { name: /dismissed|requested/ });
+  await ((await chip.count()) > 0 ? chip.first() : row).hover();
+  await page.waitForTimeout(600);
+  const box = await row.boundingBox();
+  await page.screenshot({ path: resolve(dir, "bulk-rereview-row.png"), clip: box ? { x: box.x, y: Math.max(0, box.y - 50), width: box.width, height: box.height + 110 } : undefined });
+  console.log("wrote bulk-rereview-row.png");
+  await page.getByRole("button", { name: rowButton(title) }).first().click();
+  const panel = page.getByTestId("detail-panel");
+  await panel.locator("#pr-detail-title").waitFor();
+  await page.waitForTimeout(500);
+  const header = await panel.locator("header").boundingBox();
+  await page.screenshot({ path: resolve(dir, "bulk-rereview-detail.png"), clip: header ?? undefined });
+  console.log("wrote bulk-rereview-detail.png");
+  const grouped = panel.getByRole("button", { name: "Ask 4 reviewers to re-review", exact: true });
+  if ((await grouped.count()) > 0) {
+    await grouped.click();
+    const dialog = page.getByRole("dialog", { name: "Ask 4 reviewers to re-review" });
+    await dialog.getByTestId("bulk-rereview-reviewers").waitFor();
+    await dialog.getByText("No Slack match yet").waitFor();
+    await page.waitForTimeout(500);
+    await dialog.screenshot({ path: resolve(dir, "bulk-rereview-dialog-unmatched.png") });
+    console.log("wrote bulk-rereview-dialog-unmatched.png");
+    await dialog.getByRole("button", { name: /^Pat Novak · Acme$/ }).first().click();
+    await page.waitForTimeout(300);
+    await dialog.screenshot({ path: resolve(dir, "bulk-rereview-dialog.png") });
+    console.log("wrote bulk-rereview-dialog.png");
+    await dialog.getByRole("radio", { name: "Ask the review team" }).click();
+    await dialog.getByTestId("rereview-team-target").waitFor();
+    await page.waitForTimeout(300);
+    await dialog.screenshot({ path: resolve(dir, "bulk-rereview-dialog-team.png") });
+    console.log("wrote bulk-rereview-dialog-team.png");
+  } else {
+    const ask = panel.getByRole("button", { name: /^Ask .* to re-review$/ }).first();
+    if ((await ask.count()) > 0) {
+      await ask.click();
+      await page.waitForTimeout(800);
+      const dialog = page.getByRole("dialog").first();
+      await dialog.screenshot({ path: resolve(dir, "bulk-rereview-dialog-first.png") });
+      console.log("wrote bulk-rereview-dialog-first.png");
+    }
+  }
+  await page.close();
+}
+
 async function rereviewShots(browser, dir) {
   mkdirSync(dir, { recursive: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
@@ -869,6 +932,9 @@ try {
     await browser.close();
     await vite.close();
     process.exit(0);
+  }
+  if (bulkRereviewDir) {
+    await bulkRereviewShots(browser, resolve(bulkRereviewDir));
   }
   if (rereviewDir) {
     await rereviewShots(browser, resolve(rereviewDir));
