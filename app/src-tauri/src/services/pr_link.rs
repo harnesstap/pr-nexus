@@ -2,7 +2,10 @@
 //!
 //! A stored row is returned as it is. A pull request GitHub can see but this
 //! app has not synced is read for the detail panel and is not written into
-//! the list, so a later sync does not adopt it.
+//! the list, so a later sync does not adopt it. That read is kept in memory
+//! for the session: for [`LINK_FRESH`] it is reused without asking GitHub,
+//! and later, when GitHub fails (a rate limit, offline), it is shown instead
+//! of an error.
 
 use pr_nexus_core::error::ProviderError;
 use pr_nexus_core::overview::{self, PrOverview};
@@ -10,6 +13,7 @@ use pr_nexus_core::pr_link::PrLink;
 use pr_nexus_core::providers::VcsProvider;
 use pr_nexus_core::settings;
 use serde::Serialize;
+use std::time::{Duration, Instant};
 
 use crate::commands::{self, ListRow};
 use crate::error::AppError;
@@ -31,6 +35,78 @@ pub enum PrLinkHit {
     },
 }
 
+/// A link read from GitHub that is not in the lists, kept in memory for the
+/// session so pasting it again does not ask GitHub again.
+#[derive(Debug, Clone)]
+pub struct CachedLink {
+    pub row: ListRow,
+    pub overview: PrOverview,
+    pub fetched_at: Instant,
+}
+
+/// A link read within this window is served from memory with no GitHub call.
+pub const LINK_FRESH: Duration = Duration::from_secs(5 * 60);
+/// Entries older than this are dropped; at most this many are kept.
+const LINK_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+const LINK_CACHE_MAX: usize = 50;
+
+fn cache_key(state: &AppState, link: &PrLink) -> (String, String) {
+    let profile = state
+        .profile_id
+        .read()
+        .map(|id| id.clone())
+        .unwrap_or_default();
+    (
+        profile,
+        format!(
+            "{}/{}#{}",
+            link.owner.to_lowercase(),
+            link.name.to_lowercase(),
+            link.number
+        ),
+    )
+}
+
+fn cached_link(state: &AppState, key: &(String, String)) -> Option<CachedLink> {
+    state
+        .pr_links
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(key)
+        .cloned()
+}
+
+fn remember_link(state: &AppState, key: (String, String), row: &ListRow, overview: &PrOverview) {
+    let mut cache = state.pr_links.lock().unwrap_or_else(|err| err.into_inner());
+    let now = Instant::now();
+    cache.retain(|_, entry| now.duration_since(entry.fetched_at) < LINK_KEEP);
+    cache.insert(
+        key,
+        CachedLink {
+            row: row.clone(),
+            overview: overview.clone(),
+            fetched_at: now,
+        },
+    );
+    while cache.len() > LINK_CACHE_MAX {
+        let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.fetched_at)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        cache.remove(&oldest);
+    }
+}
+
+fn opened(row: ListRow, overview: PrOverview) -> PrLinkHit {
+    PrLinkHit::Opened {
+        row,
+        overview: Box::new(overview),
+    }
+}
+
 pub fn lookup(
     state: &AppState,
     provider: &dyn VcsProvider,
@@ -38,13 +114,33 @@ pub fn lookup(
     name: &str,
     number: u64,
 ) -> Result<PrLinkHit, AppError> {
+    lookup_at(state, provider, owner, name, number, Instant::now())
+}
+
+pub fn lookup_at(
+    state: &AppState,
+    provider: &dyn VcsProvider,
+    owner: &str,
+    name: &str,
+    number: u64,
+    now: Instant,
+) -> Result<PrLinkHit, AppError> {
     let link = PrLink {
         owner: owner.to_owned(),
         name: name.to_owned(),
         number,
     };
+    // Stored, listed or hidden: the row as stored, no GitHub call.
     if let Some(row) = stored_row(state, &link)? {
         return Ok(PrLinkHit::Stored { row });
+    }
+    let key = cache_key(state, &link);
+    let cached = cached_link(state, &key);
+    if let Some(hit) = cached
+        .as_ref()
+        .filter(|hit| now.duration_since(hit.fetched_at) < LINK_FRESH)
+    {
+        return Ok(opened(hit.row.clone(), hit.overview.clone()));
     }
     let item = match provider.pull_request_by_number(owner, name, number) {
         Ok(Some(item)) => item,
@@ -52,14 +148,29 @@ pub fn lookup(
         | Err(ProviderError::NotFound(_))
         | Err(ProviderError::Forbidden(_))
         | Err(ProviderError::Unsupported(_)) => return Ok(missing(owner, name, number)),
-        Err(err) => return Err(err.into()),
+        Err(err) => return stale_or_error(cached, err),
     };
-    let overview = provider.pull_request_overview(&item.pull_request)?;
+    let overview = match provider.pull_request_overview(&item.pull_request) {
+        Ok(overview) => overview,
+        Err(err) => return stale_or_error(cached, err),
+    };
     let extra = settings::bot_logins(&state.store)?;
-    Ok(PrLinkHit::Opened {
-        row: commands::row_for_untracked(&item.pull_request),
-        overview: Box::new(overview::for_viewer(overview, &extra)),
-    })
+    let row = commands::row_for_untracked(&item.pull_request);
+    let overview = overview::for_viewer(overview, &extra);
+    remember_link(state, key, &row, &overview);
+    Ok(opened(row, overview))
+}
+
+/// GitHub failed (rate limit, offline). A copy read earlier this session is
+/// shown instead of an error; without one the error stands.
+fn stale_or_error(cached: Option<CachedLink>, err: ProviderError) -> Result<PrLinkHit, AppError> {
+    match cached {
+        Some(hit) => {
+            tracing::info!(error = %err, "pull request link: showing the copy read earlier");
+            Ok(opened(hit.row, hit.overview))
+        }
+        None => Err(err.into()),
+    }
 }
 
 fn stored_row(state: &AppState, link: &PrLink) -> Result<Option<ListRow>, AppError> {
@@ -99,6 +210,7 @@ mod tests {
         by_number: AtomicUsize,
         overviews: AtomicUsize,
         found: Option<PullRequest>,
+        limited: bool,
     }
 
     impl Fake {
@@ -107,6 +219,7 @@ mod tests {
                 by_number: AtomicUsize::new(0),
                 overviews: AtomicUsize::new(0),
                 found: Some(pr),
+                limited: false,
             }
         }
 
@@ -115,6 +228,14 @@ mod tests {
                 by_number: AtomicUsize::new(0),
                 overviews: AtomicUsize::new(0),
                 found: None,
+                limited: false,
+            }
+        }
+
+        fn limited() -> Self {
+            Self {
+                limited: true,
+                ..Self::missing()
             }
         }
     }
@@ -184,6 +305,12 @@ mod tests {
             _number: u64,
         ) -> Result<Option<SyncedPullRequest>, ProviderError> {
             self.by_number.fetch_add(1, Ordering::SeqCst);
+            if self.limited {
+                return Err(ProviderError::RateLimited {
+                    reset_at: Utc::now(),
+                    secondary: true,
+                });
+            }
             Ok(self.found.clone().map(|pull_request| SyncedPullRequest {
                 pull_request,
                 repo_node_id: None,
@@ -379,5 +506,63 @@ mod tests {
             other => panic!("expected stored, got {other:?}"),
         }
         assert_eq!(fake.by_number.load(Ordering::SeqCst), 0);
+    }
+
+    fn is_opened(hit: PrLinkHit) -> bool {
+        matches!(hit, PrLinkHit::Opened { .. })
+    }
+
+    #[test]
+    fn a_link_read_from_github_is_reused_for_a_while_without_asking_again() {
+        let (_dir, state) = state();
+        let fake = Fake::found(sample(332));
+        assert!(is_opened(
+            lookup(&state, &fake, "acme", "widgets", 332).unwrap()
+        ));
+        assert_eq!(fake.by_number.load(Ordering::SeqCst), 1);
+        // Same link again, in another case: served from memory.
+        assert!(is_opened(
+            lookup(&state, &fake, "ACME", "Widgets", 332).unwrap()
+        ));
+        assert_eq!(fake.by_number.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.overviews.load(Ordering::SeqCst), 1);
+        // Once stale, GitHub is asked again.
+        let later = Instant::now() + LINK_FRESH + Duration::from_secs(1);
+        assert!(is_opened(
+            lookup_at(&state, &fake, "acme", "widgets", 332, later).unwrap()
+        ));
+        assert_eq!(fake.by_number.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_stale_link_falls_back_to_the_earlier_copy_when_github_rate_limits() {
+        let (_dir, state) = state();
+        let fake = Fake::found(sample(332));
+        assert!(is_opened(
+            lookup(&state, &fake, "acme", "widgets", 332).unwrap()
+        ));
+        let later = Instant::now() + LINK_FRESH + Duration::from_secs(1);
+        let limited = Fake::limited();
+        match lookup_at(&state, &limited, "acme", "widgets", 332, later).unwrap() {
+            PrLinkHit::Opened { row, .. } => assert_eq!(row.number, 332),
+            other => panic!("expected the cached copy, got {other:?}"),
+        }
+        assert_eq!(limited.by_number.load(Ordering::SeqCst), 1);
+        // Another link that was never read still reports the rate limit.
+        let err = lookup(&state, &limited, "acme", "widgets", 333).unwrap_err();
+        assert_eq!(err.kind, "rate_limited");
+    }
+
+    #[test]
+    fn a_link_github_does_not_know_is_not_cached() {
+        let (_dir, state) = state();
+        let fake = Fake::missing();
+        for _ in 0..2 {
+            assert!(matches!(
+                lookup(&state, &fake, "acme", "widgets", 332).unwrap(),
+                PrLinkHit::Missing { .. }
+            ));
+        }
+        assert_eq!(fake.by_number.load(Ordering::SeqCst), 2);
     }
 }

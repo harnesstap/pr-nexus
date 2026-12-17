@@ -1734,10 +1734,31 @@ pub async fn pr_overview(
                 .map(|overview| present_overview(state, overview))
                 .transpose();
         }
-        let overview = refresh_overview(state, PrId(id))?;
-        Ok(Some(present_overview(state, overview)?))
+        refresh_or_stored(state, PrId(id), || refresh_overview(state, PrId(id)))
     })
     .await
+}
+
+/// The live overview, or the stored one when GitHub is rate limited or
+/// unreachable and a stored copy exists. Other errors stand.
+fn refresh_or_stored(
+    state: &AppState,
+    id: PrId,
+    live: impl FnOnce() -> Result<PrOverview, AppError>,
+) -> Result<Option<PrOverview>, AppError> {
+    match live() {
+        Ok(overview) => Ok(Some(present_overview(state, overview)?)),
+        Err(err) if matches!(err.kind.as_str(), "rate_limited" | "network") => {
+            match overview::cached(&state.store, id)? {
+                Some(cached) => {
+                    tracing::info!(id = id.0, error = %err, "detail refresh failed; showing the stored overview");
+                    Ok(Some(present_overview(state, cached)?))
+                }
+                None => Err(err),
+            }
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Reads the live overview and bumps the list revision only when the row it
@@ -2887,6 +2908,40 @@ mod tests {
             start + 1,
             "a second read with the same answer must not reload the list"
         );
+    }
+
+    #[test]
+    fn a_detail_refresh_that_hits_a_rate_limit_shows_the_stored_overview() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(&dir.path().join("pr-nexus.db"), true);
+        crate::demo::seed_if_empty(&state.store).unwrap();
+        let account = state::github_account(&state.store).unwrap().unwrap();
+        let prs = state
+            .store
+            .list_pull_requests_for_account(account.id)
+            .unwrap();
+        let limited = || AppError::new("rate_limited", "GitHub secondary rate limit");
+        // Nothing stored yet: the rate limit is reported.
+        let bare = prs
+            .iter()
+            .find(|pr| overview::cached(&state.store, pr.id).unwrap().is_none())
+            .expect("a demo PR without a stored overview");
+        assert!(refresh_or_stored(&state, bare.id, || Err(limited())).is_err());
+        // Once read, the stored overview is shown instead.
+        refresh_overview(&state, bare.id).unwrap();
+        let stored = overview::cached(&state.store, bare.id).unwrap().unwrap();
+        let shown = refresh_or_stored(&state, bare.id, || Err(limited()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.head_sha, stored.head_sha);
+        // Other errors are not hidden.
+        assert!(
+            refresh_or_stored(&state, bare.id, || Err(AppError::new("not_found", "gone"))).is_err()
+        );
+        // A live answer is returned as is.
+        let live =
+            refresh_or_stored(&state, bare.id, || refresh_overview(&state, bare.id)).unwrap();
+        assert!(live.is_some());
     }
 
     #[test]
