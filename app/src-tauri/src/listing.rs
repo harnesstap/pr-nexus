@@ -398,18 +398,7 @@ pub fn page(
     let elsewhere = if exact.is_some() {
         None
     } else {
-        search.map(|ids| {
-            elsewhere(
-                items,
-                &request.view_key,
-                &member,
-                &live_ids,
-                filters,
-                now_ms,
-                ids,
-                &request.viewer_login,
-            )
-        })
+        search.map(|ids| elsewhere(items, request, &member, &live_ids, filters, now_ms, ids))
     };
     let mut shown: Vec<&Item> = if exact.is_some() {
         matched
@@ -756,14 +745,15 @@ const NAV_VIEWS: [&str; 2] = ["mine", "to_review"];
 /// `member` is the view's own membership, the same test the page uses.
 fn elsewhere(
     items: &[Item],
-    view_key: &str,
+    request: &PageRequest,
     member: &dyn Fn(&ListRow) -> bool,
     live_ids: &HashSet<i64>,
     filters: &FiltersDto,
     now_ms: i64,
     search: &HashSet<i64>,
-    viewer: &str,
 ) -> Elsewhere {
+    let view_key = request.view_key.as_str();
+    let viewer = request.viewer_login.as_str();
     let found: Vec<&Item> = items
         .iter()
         .filter(|item| !item.row.hidden && search.contains(&item.row.id))
