@@ -1,0 +1,3 @@
+kind: Added
+body: "Ask several reviewers to re-review at once: when two or more reviewers have a dismissed review, the detail header and the list row show one compact chip with overlapping avatars, and one Ask N reviewers to re-review button opens a dialog that lists the reviewers with checkboxes and sends one Slack DM to each checked reviewer"
+time: 2026-12-17T05:45:56Z

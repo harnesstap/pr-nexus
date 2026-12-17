@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { DismissedReviewChip } from "../slack/DismissedReviewChip";
-import { askLabel, useAskRereview } from "../slack/rereview";
+import { DismissedReviewsGroupChip } from "../slack/DismissedReviewsGroup";
+import { askLabel, groupAskLabel, useAskRereview, useAskRereviewGroup } from "../slack/rereview";
 import type { Api, Explanation, ListRow, MentionsScope, PrDetail, PrOverview, SlackWorkspace } from "../api";
 import { errorMessage } from "../api";
 import { CloseButton } from "../CloseButton";
@@ -765,13 +766,23 @@ function DetailsBody({ detail, error }: { detail: PrDetail | null; error: string
 /** Dismissed reviews on the user's own pull request, each with its "Ask <name> to re-review" button (§7.15). */
 function DismissedReviews({ row }: { row: ListRow }) {
   const ask = useAskRereview();
+  const askGroup = useAskRereviewGroup();
   const reviews = row.dismissed_reviews ?? [];
   if (reviews.length === 0) {
     return null;
   }
   return (
     <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="dismissed-reviews">
-      {reviews.map((review) => (
+      {reviews.length > 1 ? (
+        <span className="inline-flex items-center gap-1.5">
+          <DismissedReviewsGroupChip row={row} reviews={reviews} />
+          {askGroup && (
+            <button type="button" className="whitespace-nowrap rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-200 hover:bg-slate-800" onClick={() => askGroup(row, reviews)}>
+              {groupAskLabel(reviews)}
+            </button>
+          )}
+        </span>
+      ) : reviews.map((review) => (
         <span key={review.login} className="inline-flex items-center gap-1.5">
           <DismissedReviewChip row={row} review={review} />
           {ask && (

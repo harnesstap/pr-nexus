@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { DismissedReviewChip } from "../slack/DismissedReviewChip";
+import { DismissedReviewsGroupChip } from "../slack/DismissedReviewsGroup";
 import type { ListRow, ProjectDto } from "../api";
 import type { StackPlace } from "./stack";
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CommentIcon, DraftIcon, FunnelIcon, MoreIcon, SlackLogo, StackIcon } from "../icons";
@@ -1679,7 +1680,11 @@ function RowCues({ row, sla }: { row: ListRow; sla: ReviewSla }) {
         </Tooltip>
       )}
       {queue && <QueuePill chip={queue} />}
-      {row.dismissed_reviews?.map((review) => <DismissedReviewChip key={review.login} row={row} review={review} />)}
+      {row.dismissed_reviews && row.dismissed_reviews.length > 1 ? (
+        <DismissedReviewsGroupChip row={row} reviews={row.dismissed_reviews} />
+      ) : (
+        row.dismissed_reviews?.map((review) => <DismissedReviewChip key={review.login} row={row} review={review} />)
+      )}
       {stale && <StaleChip cue={stale} />}
     </>
   );

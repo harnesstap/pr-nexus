@@ -68,6 +68,8 @@ export const people: Record<string, PendingReviewer> = {
   kim: { kind: "user", login: "kim", name: "Kim Lee", avatar_url: avatar("KL", 330) },
   noor: { kind: "user", login: "noor", name: "Noor Haddad", avatar_url: avatar("NH", 140) },
   theo: { kind: "user", login: "theo", name: "Theo Martin", avatar_url: avatar("TM", 30) },
+  alex: { kind: "user", login: "alex", name: "Alex Chen", avatar_url: avatar("AC", 260) },
+  pat: { kind: "user", login: "pat", name: "Pat Novak", avatar_url: avatar("PN", 90) },
   web: { kind: "team", login: "acme/web", name: "Web", avatar_url: null },
   platform: { kind: "team", login: "acme/web-platform", name: "Web platform", avatar_url: null },
   payments: { kind: "team", login: "acme/payments", name: "Payments", avatar_url: null },
@@ -526,6 +528,9 @@ const directory: TargetMatch[] = [
   { kind: "channel", target: { ...webReviews, channel_id: "C0ACME0006", channel_name: "frontend-web" } },
   { kind: "member", target: { ...webReviews, channel_id: "U0ACME0007", channel_name: "Webster Lane" } },
   { kind: "member", target: { ...webReviews, channel_id: "U0ACME0008", channel_name: "Kim Lee" } },
+  { kind: "member", target: { ...webReviews, channel_id: "U0ACME0009", channel_name: "Alex Chen" } },
+  { kind: "member", target: { ...webReviews, channel_id: "U0ACME0010", channel_name: "Pat Novak" } },
+  { kind: "member", target: { ...webReviews, channel_id: "U0ACME0011", channel_name: "Sam Rivera" } },
 ];
 
 /** Search across both workspaces, as the backend merges them. */

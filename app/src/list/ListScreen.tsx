@@ -69,7 +69,8 @@ import { AccountsSettings } from "../settings/AccountsSettings";
 import { BulkDialog } from "../slack/BulkDialog";
 import { ReviewDialog } from "../slack/ReviewDialog";
 import { RereviewDialog, rereviewToast } from "../slack/RereviewDialog";
-import { RereviewContext } from "../slack/rereview";
+import { RereviewContext, RereviewGroupContext } from "../slack/rereview";
+import { BulkRereviewDialog } from "../slack/BulkRereviewDialog";
 import { cancelReviewPrefetch, scheduleReviewPrefetch } from "../slack/reviewPrefetch";
 import type { McpClient } from "../settings/mcpClients";
 import { SettingsScreen } from "../settings/SettingsScreen";
@@ -180,6 +181,9 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   const [reviewRow, setReviewRow] = useState<ListRow | null>(null);
   const [rereview, setRereview] = useState<{ row: ListRow; review: DismissedReview } | null>(null);
   const askRereview = useCallback((row: ListRow, review: DismissedReview) => setRereview({ row, review }), []);
+  /** The grouped dialog, for two or more dismissed reviewers (§7.15). */
+  const [bulkRereview, setBulkRereview] = useState<{ row: ListRow; reviews: DismissedReview[] } | null>(null);
+  const askRereviewGroup = useCallback((row: ListRow, reviews: DismissedReview[]) => setBulkRereview({ row, reviews }), []);
   const [panelDetail, setPanelDetail] = useState<PrDetail | null>(null);
   useEffect(() => {
     let cancel = false;
@@ -1556,6 +1560,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
           </div>
         ) : (
           <RereviewContext.Provider value={askRereview}>
+          <RereviewGroupContext.Provider value={askRereviewGroup}>
           <div className="flex min-h-0 flex-1">
             <div ref={setListColumn} className="relative flex min-w-0 flex-1 flex-col">
               <PrList
@@ -1706,6 +1711,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
               />
             )}
           </div>
+          </RereviewGroupContext.Provider>
           </RereviewContext.Provider>
         )}
         {notice &&
@@ -1774,6 +1780,28 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
             }}
             onTeamSent={(_slack, toast) => {
               setRereview(null);
+              setVersion((value) => value + 1);
+              setNotice(toast);
+            }}
+          />
+        )}
+        {bulkRereview && (
+          <BulkRereviewDialog
+            key={`${bulkRereview.row.id}:${bulkRereview.reviews.map((review) => review.login).join(",")}`}
+            api={api}
+            row={bulkRereview.row}
+            reviews={bulkRereview.reviews}
+            workspaces={boot.slack_workspaces}
+            onClose={() => setBulkRereview(null)}
+            onOpen={(url) => void api.openExternal(url)}
+            onChanged={() => setVersion((value) => value + 1)}
+            onSent={(toast) => {
+              setBulkRereview(null);
+              setVersion((value) => value + 1);
+              setNotice(toast);
+            }}
+            onTeamSent={(_slack, toast) => {
+              setBulkRereview(null);
               setVersion((value) => value + 1);
               setNotice(toast);
             }}

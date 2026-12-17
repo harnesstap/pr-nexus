@@ -493,7 +493,16 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     };
   },
   slack_search_targets: (args) => searchTargets(String(args.query ?? "")),
-  slack_people: () => [],
+  slack_people: (args) =>
+    (window as { __bulkRereview?: boolean }).__bulkRereview
+      ? ((
+          {
+            kim: [{ github_login: "kim", team_id: "T0ACME0001", member_id: "U0ACME0008", display_name: "Kim Lee", workspace: "acme" }],
+            alex: [{ github_login: "alex", team_id: "T0ACME0001", member_id: "U0ACME0009", display_name: "Alex Chen", workspace: "acme" }],
+            sam: [{ github_login: "sam", team_id: "T0ACME0001", member_id: "U0ACME0011", display_name: "Sam Rivera", workspace: "acme" }],
+          } as Record<string, unknown[]>
+        )[String(args.login)] ?? [])
+      : [],
   forget_slack_person: () => null,
   send_rereview_dm: (args) => {
     const target = args.target as ReviewTarget;
@@ -666,6 +675,25 @@ if ((window as { __rereview?: boolean }).__rereview) {
     target.dismissed_reviews = [
       { login: "kim", name: "Kim Lee", avatar_url: people.kim.avatar_url, dismissed_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(), previous_state: "approved", asked_at: null },
     ];
+  }
+}
+
+// `--bulk-rereview` gives #482 four approvals that a push dismissed, so the row
+// and the panel offer one grouped "Ask 4 reviewers to re-review" (§7.15).
+if ((window as { __bulkRereview?: boolean }).__bulkRereview) {
+  const target = rows.find((row) => row.number === 482);
+  if (target) {
+    target.slack = null;
+    target.review_decision = "review_required";
+    const ago = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+    target.dismissed_reviews = [people.kim, people.alex, people.sam, people.pat].map((person, index) => ({
+      login: person.login,
+      name: person.name,
+      avatar_url: person.avatar_url,
+      dismissed_at: ago(3 - index * 0.1),
+      previous_state: "approved",
+      asked_at: null,
+    }));
   }
 }
 
