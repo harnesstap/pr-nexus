@@ -7,7 +7,6 @@
 //! and later, when GitHub fails (a rate limit, offline), it is shown instead
 //! of an error.
 
-use pr_nexus_core::domain::PrId;
 use pr_nexus_core::error::ProviderError;
 use pr_nexus_core::overview::{self, PrOverview};
 use pr_nexus_core::pr_link::PrLink;
@@ -108,15 +107,6 @@ fn opened(row: ListRow, overview: PrOverview) -> PrLinkHit {
     }
 }
 
-/// A stored overview of `row`, as the detail panel would show it.
-fn stored_overview(state: &AppState, row: &ListRow) -> Result<Option<PrOverview>, AppError> {
-    let Some(overview) = overview::cached(&state.store, PrId(row.id))? else {
-        return Ok(None);
-    };
-    let extra = settings::bot_logins(&state.store)?;
-    Ok(Some(overview::for_viewer(overview, &extra)))
-}
-
 pub fn lookup(
     state: &AppState,
     provider: &dyn VcsProvider,
@@ -140,16 +130,9 @@ pub fn lookup_at(
         name: name.to_owned(),
         number,
     };
+    // Stored, listed or hidden: the row as stored, no GitHub call.
     if let Some(row) = stored_row(state, &link)? {
-        // In the lists: the row as stored, no GitHub call. Hidden rows (closed
-        // past the keep window, or out of the tracked orgs) are not listed, so
-        // they open in the panel from their stored overview when there is one.
-        if !row.hidden {
-            return Ok(PrLinkHit::Stored { row });
-        }
-        if let Some(overview) = stored_overview(state, &row)? {
-            return Ok(opened(row, overview));
-        }
+        return Ok(PrLinkHit::Stored { row });
     }
     let key = cache_key(state, &link);
     let cached = cached_link(state, &key);
@@ -568,67 +551,6 @@ mod tests {
         // Another link that was never read still reports the rate limit.
         let err = lookup(&state, &limited, "acme", "widgets", 333).unwrap_err();
         assert_eq!(err.kind, "rate_limited");
-    }
-
-    #[test]
-    fn a_hidden_stored_pull_request_opens_from_its_stored_overview() {
-        let (_dir, state) = state();
-        let now = Utc.with_ymd_and_hms(2026, 11, 20, 9, 0, 0).unwrap();
-        let account = state
-            .store
-            .insert_account(Account {
-                id: AccountId(0),
-                kind: AccountKind::GitHub,
-                display_name: "ada".into(),
-                host: "github.com".into(),
-                external_id: "U_ada".into(),
-                slack_workspace: None,
-                login: "ada".into(),
-                auth_mode: AuthMode::GhCli,
-                keychain_key: None,
-                created_at: now,
-            })
-            .unwrap();
-        let repo = state
-            .store
-            .insert_repository(Repository {
-                id: 0,
-                account_id: account.id,
-                owner: "acme".into(),
-                name: "widgets".into(),
-                node_id: Some("R_widgets".into()),
-                default_branch: Some("main".into()),
-                archived: false,
-            })
-            .unwrap();
-        let mut pr = sample(332);
-        pr.remote.account = account.id;
-        pr.state = PrState::Merged;
-        let saved = state.store.upsert_pull_request(repo.id, pr).unwrap();
-        state.store.set_pull_request_hidden(saved.id, true).unwrap();
-
-        // Hidden and no stored overview: GitHub is asked.
-        let fake = Fake::found(sample(332));
-        assert!(is_opened(
-            lookup(&state, &fake, "acme", "widgets", 332).unwrap()
-        ));
-        assert_eq!(fake.by_number.load(Ordering::SeqCst), 1);
-
-        // With a stored overview, the stored copy is shown, no GitHub call.
-        state
-            .store
-            .upsert_pr_overview(saved.id, serde_json::to_string(&overview()).unwrap(), now)
-            .unwrap();
-        state.pr_links.lock().unwrap().clear();
-        let fake = Fake::limited();
-        match lookup(&state, &fake, "acme", "widgets", 332).unwrap() {
-            PrLinkHit::Opened { row, overview } => {
-                assert_eq!(row.id, saved.id.0);
-                assert_eq!(overview.head_ref, "feature/retry");
-            }
-            other => panic!("expected the stored copy, got {other:?}"),
-        }
-        assert_eq!(fake.by_number.load(Ordering::SeqCst), 0);
     }
 
     #[test]
