@@ -155,6 +155,13 @@ const sidebarSearchDir = sidebarSearchFlag === -1 ? null : process.argv[sidebarS
 if (sidebarSearchFlag !== -1 && !sidebarSearchDir) {
   throw new Error("--sidebar-search needs an output directory");
 }
+// `--exclude-my-prs <dir>` saves To review with the filter menu open
+// (exclude-my-prs-filter.png, exclude-my-prs-off.png).
+const excludeFlag = process.argv.indexOf("--exclude-my-prs");
+const excludeDir = excludeFlag === -1 ? null : process.argv[excludeFlag + 1];
+if (excludeFlag !== -1 && !excludeDir) {
+  throw new Error("--exclude-my-prs needs an output directory");
+}
 const sidebarTreeFlag = process.argv.indexOf("--sidebar-tree");
 const sidebarTreeDir = sidebarTreeFlag === -1 ? null : process.argv[sidebarTreeFlag + 1];
 if (sidebarTreeFlag !== -1 && !sidebarTreeDir) {
@@ -888,6 +895,12 @@ try {
   if (sidebarSearchDir) {
     await sidebarSearchShots(browser, resolve(sidebarSearchDir));
   }
+  if (excludeDir) {
+    await excludeMyPrsShots(browser, resolve(excludeDir));
+    await browser.close();
+    await vite.close();
+    process.exit(0);
+  }
   if (sidebarTreeDir) {
     await sidebarTreeShots(browser, resolve(sidebarTreeDir));
     await browser.close();
@@ -1458,6 +1471,34 @@ async function expectBusy(block, busy) {
   if ((value === "true") !== busy) {
     throw new Error(`Refresh aria-busy is ${value}, expected ${busy}`);
   }
+}
+
+async function excludeMyPrsShots(browser, dir) {
+  mkdirSync(dir, { recursive: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme: "dark" });
+  page.on("pageerror", (err) => console.error("page error:", err.message));
+  await page.addInitScript(() => {
+    globalThis.__excludeMyPrs = true;
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: /To review/ }).first().click();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: resolve(dir, "exclude-my-prs-list.png") });
+  console.log("wrote exclude-my-prs-list.png");
+  await page.getByRole("button", { name: "Filter menu" }).click();
+  await page.waitForTimeout(300);
+  await page.mouse.move(700, 850);
+  await page.screenshot({ path: resolve(dir, "exclude-my-prs-filter.png") });
+  console.log("wrote exclude-my-prs-filter.png");
+  const box = page.getByRole("checkbox", { name: "Exclude my PRs" });
+  if ((await box.count()) > 0) {
+    await box.click();
+    await page.waitForTimeout(600);
+    await page.mouse.move(700, 850);
+    await page.screenshot({ path: resolve(dir, "exclude-my-prs-off.png") });
+    console.log("wrote exclude-my-prs-off.png");
+  }
+  await page.close();
 }
 
 async function sidebarSearchShots(browser, dir) {

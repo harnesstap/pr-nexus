@@ -81,7 +81,7 @@ test("local queries count the open list and skip hidden, snoozed, and archived-o
   const requests: PageRequest[] = [];
   const counts = await loadViewCounts(views.slice(0, 4), 2, [1], {}, listing(requests), now);
   expect(counts.mine).toBe(2);
-  expect(counts.to_review).toBe(2);
+  expect(counts.to_review).toBe(1);
   expect(counts.bumps_due).toBe(2);
   expect(counts["custom:1"]).toBe(1);
   expect(requests.map((request) => request.view_key)).toEqual(["mine", "to_review", "custom:1"]);

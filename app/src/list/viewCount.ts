@@ -63,6 +63,7 @@ export function countRequest(
   remoteIds: readonly number[] | null,
   openOnly: boolean,
   now: Date,
+  parent: string | null = null,
 ): PageRequest {
   const view = defaultView();
   return {
@@ -78,6 +79,7 @@ export function countRequest(
     now: now.toISOString(),
     ...dayBounds(now),
     view_rule: query,
+    view_parent: parent,
     due_ids: [...dueIds],
     ...(remoteIds
       ? {
@@ -160,16 +162,16 @@ export function sidebarCountLabel(name: string, count: number | null, due = fals
  * the same as zero. The queue view returns `dueCount` and does not list.
  */
 export async function loadViewCounts(
-  views: readonly { key: string; query: string }[],
+  views: readonly { key: string; query: string; parent?: string | null }[],
   dueCount: number,
   dueIds: readonly number[],
   remotes: Readonly<Record<string, RemoteFetch | undefined>>,
   listPage: (request: PageRequest) => Promise<CountPage>,
   now: Date,
 ): Promise<Record<string, number | null>> {
-  async function readCount(view: { key: string; query: string }, remoteIds: readonly number[] | null, openOnly: boolean): Promise<number | null> {
+  async function readCount(view: { key: string; query: string; parent?: string | null }, remoteIds: readonly number[] | null, openOnly: boolean): Promise<number | null> {
     try {
-      const page = await listPage(countRequest(view.key, view.query, dueIds, remoteIds, openOnly, now));
+      const page = await listPage(countRequest(view.key, view.query, dueIds, remoteIds, openOnly, now, view.parent ?? null));
       return listedCount(page.summary.open, page.summary.finished);
     } catch {
       return null;

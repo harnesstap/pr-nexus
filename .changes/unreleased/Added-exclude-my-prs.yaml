@@ -1,0 +1,3 @@
+kind: Added
+body: "To review, and custom views under it, hide the pull requests you opened by default. The filter menu has an Exclude my PRs checkbox there, ticked by default, which you can untick to see your own PRs again; views saved before this filter existed get the default too"
+time: 2026-12-17T10:05:51Z

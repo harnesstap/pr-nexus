@@ -8,7 +8,7 @@ import { TOOLTIP_DELAY_MS } from "../Tooltip";
 vi.mock("./paging", async (importOriginal) => ({ ...(await importOriginal<typeof import("./paging")>()), PAGE_SIZE: 10 }));
 import type { ListRow, ProjectDto } from "../api";
 import { PAGE_SIZE, pageFromRows, type PageDto, type PageRequest, type SearchRow } from "./paging";
-import { defaultView, type SavedView, type Toast } from "./model";
+import { defaultView, parseViewState, type SavedView, type Toast } from "./model";
 import { MINE_QUERY } from "./viewRule";
 import { PrList, SEARCH_DEBOUNCE_MS, prRowRenderCountRef } from "./PrList";
 
@@ -85,6 +85,7 @@ function Harness({
   wipLimit = null,
   onCopyStandup,
   viewerLogin,
+  viewParent,
   onApprovePullRequests,
 }: {
   rows: SearchRow[];
@@ -118,6 +119,7 @@ function Harness({
   wipLimit?: number | null;
   onCopyStandup?: () => void;
   viewerLogin?: string;
+  viewParent?: string | null;
   onApprovePullRequests?: (rows: { id: number; repo: string; number: number; title: string }[]) => void;
 }) {
   const [view, setView] = useState<SavedView>(initialView ?? defaultView());
@@ -159,6 +161,7 @@ function Harness({
       wipLimit={wipLimit}
       onCopyStandup={onCopyStandup}
       viewerLogin={viewerLogin}
+      viewParent={viewParent}
       onApprovePullRequests={onApprovePullRequests}
     />
   );
@@ -1796,4 +1799,48 @@ test("Approve covers the whole selection when the viewer is unknown or wrote non
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Add passkeys" }));
   fireEvent.click(within(screen.getByRole("region", { name: "Selection actions" })).getByRole("button", { name: "Approve" }));
   expect(approve.mock.calls[0][0].map((target: { id: number }) => target.id)).toEqual([1, 2]);
+});
+
+const reviewRows = [
+  row({ id: 11, title: "Review the login flow", involvement: 2, author_login: "Lee" }),
+  row({ id: 12, title: "My own PR with a team request", involvement: 3, author_login: "Ada" }),
+  row({ id: 13, title: "Review the billing export", involvement: 2, author_login: "grace" }),
+];
+
+test("To review hides my own PRs by default and the checkbox brings them back", async () => {
+  await show(<Harness rows={reviewRows} viewKey="to_review" viewerLogin="ada" />);
+  expect(screen.getByRole("article", { name: /Review the login flow/ })).toBeInTheDocument();
+  expect(screen.queryByRole("article", { name: /My own PR with a team request/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Filter menu" }));
+  const box = screen.getByRole("checkbox", { name: "Exclude my PRs" });
+  expect(box).toBeChecked();
+  fireEvent.click(box);
+  await settle();
+  expect(screen.getByRole("checkbox", { name: "Exclude my PRs" })).not.toBeChecked();
+  expect(screen.getByRole("article", { name: /My own PR with a team request/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Exclude my PRs" }));
+  await settle();
+  expect(screen.queryByRole("article", { name: /My own PR with a team request/ })).not.toBeInTheDocument();
+});
+
+test("a sub-view of To review also excludes my PRs by default", async () => {
+  await show(<Harness rows={reviewRows} viewKey="custom:1" viewParent="to_review" viewerLogin="ada" />);
+  expect(screen.queryByRole("article", { name: /My own PR with a team request/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Filter menu" }));
+  expect(screen.getByRole("checkbox", { name: "Exclude my PRs" })).toBeChecked();
+});
+
+test("My PRs keeps my own PRs and does not offer Exclude my PRs", async () => {
+  await show(<Harness rows={reviewRows} viewKey="mine" viewerLogin="ada" />);
+  expect(screen.getByRole("article", { name: /My own PR with a team request/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Filter menu" }));
+  expect(screen.queryByRole("checkbox", { name: "Exclude my PRs" })).not.toBeInTheDocument();
+});
+
+test("a To review config saved before Exclude my PRs existed still hides my own PRs", async () => {
+  const saved = parseViewState(JSON.stringify({ grouping: "project", filters: { starred: false } }));
+  expect(saved.filters.exclude_my_prs).toBeNull();
+  await show(<Harness rows={reviewRows} viewKey="to_review" viewerLogin="ada" initialView={saved} />);
+  expect(screen.queryByRole("article", { name: /My own PR with a team request/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("article", { name: /Review the billing export/ })).toBeInTheDocument();
 });

@@ -38,7 +38,7 @@ import { DeleteProjectDialog, ProjectMenu, ProjectRow } from "./SidebarProjects"
 import { SectionHeader } from "./SectionHeader";
 import { SidebarViews } from "./SidebarViews";
 import { OPEN_SIDEBAR, normalizeCollapse } from "./sidebarCollapse";
-import { defaultCatalog, effectiveQuery, newViewDraft, normalizeCatalog, type SidebarView } from "./viewCatalog";
+import { defaultCatalog, effectiveQuery, newViewDraft, normalizeCatalog, parentKey, type SidebarView } from "./viewCatalog";
 import { analyzeViewRule, isBumpQueueQuery } from "./viewRule";
 import { loadProjectCounts } from "./projectCount";
 import { knownTotal, loadViewCounts, localRuleCounts, type RemoteFetch } from "./viewCount";
@@ -1593,6 +1593,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                 viewKey={viewKey}
                 viewRule={sidebarQuery}
                 viewerLogin={boot.github_login ?? ""}
+                viewParent={sidebarView && !sidebarView.builtin ? parentKey(sidebarView.parent) : null}
                 dueIds={dueIds}
                 viewTitles={viewTitles}
                 view={view}

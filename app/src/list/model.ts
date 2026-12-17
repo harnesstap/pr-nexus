@@ -65,6 +65,11 @@ export interface Filters {
   assignees: string[];
   /** Nobody assigned. Combined with `assignees` as OR. */
   unassigned: boolean;
+  /**
+   * Hide PRs the viewer wrote. `null` means never chosen (or saved before this
+   * filter existed): on in To review and its sub-views, off everywhere else.
+   */
+  exclude_my_prs: boolean | null;
 }
 
 /** How long to hide a pull request, or `off` to bring it back. */
@@ -118,6 +123,7 @@ export function defaultFilters(): Filters {
     no_team: false,
     assignees: [],
     unassigned: false,
+    exclude_my_prs: null,
   };
 }
 
@@ -166,6 +172,7 @@ export function parseViewState(json: string | null): SavedView {
     no_team: record.filters?.no_team === true,
     assignees: stringList(record.filters?.assignees),
     unassigned: record.filters?.unassigned === true,
+    exclude_my_prs: typeof record.filters?.exclude_my_prs === "boolean" ? record.filters.exclude_my_prs : null,
     search,
     github: "",
   };
@@ -250,6 +257,24 @@ export function listHidesClosed(openOnly: boolean | null): boolean {
   return openOnly !== false;
 }
 
+/**
+ * Whether a view belongs to To review: the built-in view, or a custom view
+ * whose parent is To review. Only there does "Exclude my PRs" default to on.
+ */
+export function inReviewScope(viewKey: string, parent: string | null | undefined): boolean {
+  return viewKey === "to_review" || (viewKey.startsWith("custom:") && parent === "to_review");
+}
+
+/** The checkbox state of "Exclude my PRs" for a view. */
+export function excludeMyPrsOn(filters: Filters, reviewScope: boolean): boolean {
+  return filters.exclude_my_prs ?? reviewScope;
+}
+
+/** Whether the viewer wrote this PR, by involvement or by login (case-insensitive). */
+export function isOwnRow(row: { involvement: number; author_login: string }, viewer: string): boolean {
+  return (row.involvement & 1) !== 0 || (viewer !== "" && row.author_login.toLowerCase() === viewer.toLowerCase());
+}
+
 export function resetFilters(view: SavedView): SavedView {
   return { ...view, filters: defaultFilters() };
 }
@@ -331,7 +356,10 @@ export function normalizeSearch(value: string): string {
     .toLowerCase();
 }
 
-export function passesMenu(row: ListRow, filters: Filters, now: Date): boolean {
+export function passesMenu(row: ListRow, filters: Filters, now: Date, viewer = ""): boolean {
+  if (filters.exclude_my_prs === true && isOwnRow(row, viewer)) {
+    return false;
+  }
   if (filters.starred && !row.starred) {
     return false;
   }

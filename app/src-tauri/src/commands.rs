@@ -2760,6 +2760,7 @@ mod tests {
             view_rule: String::new(),
             due_ids: Vec::new(),
             viewer_login: String::new(),
+            view_parent: None,
             pr_link: None,
         }
     }
