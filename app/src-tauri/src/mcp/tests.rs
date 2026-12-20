@@ -1586,3 +1586,127 @@ async fn agents_settings_show_and_keep_the_new_profiles_send_policy_after_a_swit
         "an unrelated save must not change the new profile's send policy"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_list_schemas_are_compact_valid_and_bounded() {
+    let h = harness().await;
+    h.control
+        .update(McpSettings {
+            enabled: true,
+            reads: true,
+            local_writes: true,
+            slack_sends: true,
+            slack_reads: true,
+            slack_private_search: true,
+            ..McpSettings::default()
+        })
+        .await
+        .unwrap();
+    let session = h.session().await;
+    let list = h.rpc(&session, 2, "tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 44);
+    fn check(schema: &Value, refs: &mut Vec<String>) {
+        match schema {
+            Value::Object(map) => {
+                assert!(!map.contains_key("$schema"), "{schema}");
+                assert!(!map.contains_key("format"), "{schema}");
+                assert_ne!(map.get("default"), Some(&Value::Null), "{schema}");
+                if let Some(Value::String(reference)) = map.get("$ref") {
+                    refs.push(reference.clone());
+                }
+                // Every property a schema requires is declared.
+                if let Some(required) = map.get("required").and_then(Value::as_array) {
+                    let properties = map.get("properties").and_then(Value::as_object);
+                    for name in required {
+                        assert!(
+                            properties.is_some_and(|p| p.contains_key(name.as_str().unwrap())),
+                            "{name} required but not declared in {schema}"
+                        );
+                    }
+                }
+                if let Some(kind) = map.get("type") {
+                    let kinds: Vec<&str> = match kind {
+                        Value::String(k) => vec![k.as_str()],
+                        Value::Array(ks) => ks.iter().map(|k| k.as_str().unwrap()).collect(),
+                        _ => panic!("bad type {kind}"),
+                    };
+                    for k in kinds {
+                        assert!(
+                            [
+                                "object", "array", "string", "number", "integer", "boolean", "null"
+                            ]
+                            .contains(&k),
+                            "{k}"
+                        );
+                    }
+                }
+                map.values().for_each(|v| check(v, refs));
+            }
+            Value::Array(items) => items.iter().for_each(|v| check(v, refs)),
+            _ => {}
+        }
+    }
+    for tool in tools {
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object", "{tool}");
+        assert!(schema["title"].is_null(), "root title left in {tool}");
+        assert!(schema["properties"]["profile"].is_object(), "{tool}");
+        let mut refs = Vec::new();
+        check(schema, &mut refs);
+        for reference in refs {
+            let name = reference.strip_prefix("#/$defs/").expect("local ref");
+            assert!(
+                schema["$defs"][name].is_object(),
+                "{reference} unresolved in {tool}"
+            );
+        }
+        assert!(tool["description"].as_str().is_some_and(|d| !d.is_empty()));
+    }
+    let bytes = serde_json::to_string(&list["result"]["tools"])
+        .unwrap()
+        .len();
+    assert!(
+        bytes <= 47_000,
+        "tools/list grew to {bytes} bytes; keep it compact (was 45,847)"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_and_scheduled_cancellations_are_marked_destructive() {
+    let h = harness().await;
+    h.control
+        .update(McpSettings {
+            enabled: true,
+            reads: true,
+            local_writes: true,
+            slack_sends: true,
+            slack_reads: true,
+            slack_private_search: true,
+            ..McpSettings::default()
+        })
+        .await
+        .unwrap();
+    let session = h.session().await;
+    let list = h.rpc(&session, 2, "tools/list", json!({})).await;
+    let mut destructive: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|tool| tool["annotations"]["destructiveHint"] == true)
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    destructive.sort_unstable();
+    assert_eq!(
+        destructive,
+        [
+            "remove_jira_link",
+            "remove_prs_from_project",
+            "set_pr_note",
+            "set_project_jira_links",
+            "slack_delete_scheduled_message",
+            "slack_update_message",
+            "update_project",
+        ]
+    );
+}

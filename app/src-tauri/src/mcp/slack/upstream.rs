@@ -272,6 +272,8 @@ pub struct SlackProxy {
     reads: Mutex<HashMap<String, BTreeSet<String>>>,
     /// Slack writes agents asked for (see [`super::sends`]).
     pub(crate) proposals: Mutex<super::sends::Proposals>,
+    /// Held `2026-07-28` calls waiting for the user's answer in the agent.
+    pub(crate) confirmations: Mutex<super::confirm::PendingConfirmations>,
     /// Signs page cursors; new on every run, so old cursors expire.
     pub(crate) key: [u8; 32],
 }
@@ -285,6 +287,7 @@ impl Default for SlackProxy {
             calls: Mutex::default(),
             reads: Mutex::default(),
             proposals: Mutex::default(),
+            confirmations: Mutex::default(),
             key: rand::random(),
         }
     }
@@ -298,6 +301,11 @@ impl SlackProxy {
         lock(&self.enterprises).clear();
         lock(&self.calls).clear();
         lock(&self.reads).clear();
+        {
+            let mut confirmations = lock(&self.confirmations);
+            confirmations.items.clear();
+            confirmations.order.clear();
+        }
         lock(&self.proposals).clear();
     }
 
@@ -339,8 +347,13 @@ impl SlackProxy {
 
     /// `session` got Slack content from the workspace `qualifier`.
     pub fn note_read(&self, session: Option<&str>, qualifier: &str) {
+        // A stateless caller has no session to tie later writes to, so its
+        // reads are not recorded; `prior_reads` holds its allowlist writes.
+        let Some(session) = session else {
+            return;
+        };
         let mut reads = lock(&self.reads);
-        let key = session.unwrap_or_default().to_owned();
+        let key = session.to_owned();
         if !reads.contains_key(&key)
             && reads.len() >= Self::SESSIONS_KEPT
             && let Some(any) = reads.keys().next().cloned()
@@ -352,10 +365,40 @@ impl SlackProxy {
 
     /// Workspaces other than `qualifier` that `session` has read from.
     pub fn read_elsewhere(&self, session: Option<&str>, qualifier: &str) -> Vec<String> {
+        let Some(session) = session else {
+            return Vec::new();
+        };
         lock(&self.reads)
-            .get(session.unwrap_or_default())
+            .get(session)
             .map(|read| read.iter().filter(|q| *q != qualifier).cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Workspaces other than `qualifier` that this caller may have read.
+    ///
+    /// With a session, the workspaces that session read. Without one (a
+    /// stateless `2026-07-28` caller), PR Nexus cannot tell callers apart, so
+    /// every other exposed workspace counts: an allowlist write then waits
+    /// for the user whenever content from another workspace could be in play.
+    /// Callers never share read state.
+    pub fn prior_reads(
+        &self,
+        state: &AppState,
+        session: Option<&str>,
+        qualifier: &str,
+    ) -> Vec<String> {
+        if session.is_some() {
+            return self.read_elsewhere(session, qualifier);
+        }
+        match super::tools::exposed(state) {
+            Ok((all, _)) => all
+                .iter()
+                .filter(|ws| ws.qualifier() != qualifier)
+                .map(|ws| ws.domain.clone())
+                .collect(),
+            // Unknown exposure: assume another workspace may have been read.
+            Err(_) => vec!["another workspace".to_owned()],
+        }
     }
 
     /// Take one call of `tool`'s per-minute budget, or say when one frees up.

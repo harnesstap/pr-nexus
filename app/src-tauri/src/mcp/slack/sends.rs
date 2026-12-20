@@ -61,6 +61,9 @@ pub enum Held {
 #[derive(Debug, Clone, Serialize)]
 pub struct Proposal {
     pub id: u64,
+    /// The `proposal_id` agents get: 128 random bits in hex, so no caller can
+    /// guess another caller's proposal. The UI keeps the sequential `id`.
+    pub token: String,
     pub created_at: String,
     pub client: Option<String>,
     /// The official tool PR Nexus calls once approved.
@@ -96,10 +99,24 @@ pub struct Proposal {
     pub(super) review: Option<super::reviews::Card>,
 }
 
+impl Proposal {
+    /// Whether `caller` made this proposal. A session caller sees the
+    /// proposals of its own `Mcp-Session-Id`. A stateless `2026-07-28` caller
+    /// has no session, so it only reaches a stateless proposal by its
+    /// unguessable `proposal_id`, which works as a capability.
+    pub(super) fn visible_to(&self, caller: &session::Caller) -> bool {
+        match (&caller.session, &self.session) {
+            (Some(mine), Some(theirs)) => mine == theirs,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Proposals {
     next: u64,
-    items: VecDeque<Proposal>,
+    pub(super) items: VecDeque<Proposal>,
 }
 
 impl Proposals {
@@ -110,6 +127,7 @@ impl Proposals {
     pub(super) fn push(&mut self, mut proposal: Proposal) -> Proposal {
         self.next += 1;
         proposal.id = self.next;
+        proposal.token = new_token();
         if self.items.len() >= KEPT {
             self.items.pop_front();
         }
@@ -120,24 +138,26 @@ impl Proposals {
     pub(super) fn get_mut(&mut self, id: u64) -> Option<&mut Proposal> {
         self.items.iter_mut().find(|p| p.id == id)
     }
+
+    pub(super) fn get_by_token_mut(&mut self, token: &str) -> Option<&mut Proposal> {
+        self.items.iter_mut().find(|p| p.token == token)
+    }
 }
 
 pub fn send_tools() -> Vec<ToolSpec> {
-    let spec = |name, title, description, input_schema, handler| ToolSpec {
+    let spec = |name, title, description, destructive, input_schema, handler| ToolSpec {
         name,
         title,
         description,
         capability: Capability::SlackSends,
-        destructive: false,
+        destructive,
         idempotent: false,
         input_schema,
         handler,
     };
-    const AFTER: &str = " Name the workspace in `workspace` (a qualifier, team ID or domain from \
-        slack_list_workspaces). Depending on the user's settings it is sent at once \
-        (`status` `sent`) or waits for their approval in PR Nexus (`status` `pending`, with `held` \
-        saying why). The reply has `proposal_id`, `status` and `message`; while it is `pending`, \
-        check it with slack_get_proposal and do not resend it.";
+    const AFTER: &str = " `workspace` is required. Sent at once (`status` `sent`) or held for the \
+        user's approval (`pending`, `held` says why); while pending, check it with \
+        slack_get_proposal and do not resend it.";
     vec![
         spec(
             "slack_send_message",
@@ -146,6 +166,7 @@ pub fn send_tools() -> Vec<ToolSpec> {
                 "Send a message to a channel, or to a person with their user ID as `channel_id`; \
                     `thread_ts` replies in a thread.{AFTER}"
             )),
+            false,
             schema_for_type::<SendArgs>,
             |state, args| propose::<SendArgs>(state, args, "slack_send_message"),
         ),
@@ -158,10 +179,10 @@ pub fn send_tools() -> Vec<ToolSpec> {
                     {} days ahead. `text` is standard Markdown, as for slack_send_message. The reply names \
                     the `Scheduled message ID` (`Q…`): slack_delete_scheduled_message cancels it with \
                     that ID until a minute before it posts, and slack_list_scheduled_messages lists \
-                    what is still pending. PR Nexus calls Slack's chat.scheduleMessage with the \
-                    user's own sign-in.{AFTER}",
+                    what is still pending.{AFTER}",
                 chat_schedule::MAX_AHEAD_DAYS
             )),
+            false,
             schema_for_type::<ScheduleArgs>,
             propose_schedule,
         ),
@@ -172,11 +193,10 @@ pub fn send_tools() -> Vec<ToolSpec> {
                 "Cancel a message scheduled with slack_schedule_message, before it posts. \
                     `scheduled_message_id` (`Q…`) comes from that call or from \
                     slack_list_scheduled_messages, and `channel_id` is the channel it will post \
-                    to. Slack refuses once it has posted or is due within {} seconds. Slack's MCP \
-                    server has no such tool, so PR Nexus calls Slack's chat.deleteScheduledMessage \
-                    with the user's own sign-in.{AFTER}",
+                    to. Slack refuses once it has posted or is due within {} seconds.{AFTER}",
                 chat_schedule::CANCEL_GRACE_SECS
             )),
+            true,
             schema_for_type::<DeleteScheduledArgs>,
             propose_delete_scheduled,
         ),
@@ -189,6 +209,7 @@ pub fn send_tools() -> Vec<ToolSpec> {
                     if the channel already has a draft, the call fails with `draft_exists`, and the \
                     user has to delete or send that draft in Slack's Drafts & Sent.{AFTER}"
             )),
+            false,
             schema_for_type::<DraftArgs>,
             |state, args| propose::<DraftArgs>(state, args, "slack_send_message_draft"),
         ),
@@ -198,6 +219,7 @@ pub fn send_tools() -> Vec<ToolSpec> {
             leak(format!(
                 "Add an emoji reaction (name without colons) to the message `message_ts`.{AFTER}"
             )),
+            false,
             schema_for_type::<ReactionArgs>,
             |state, args| propose::<ReactionArgs>(state, args, "slack_add_reaction"),
         ),
@@ -208,9 +230,9 @@ pub fn send_tools() -> Vec<ToolSpec> {
                 "Remove the user's own emoji reaction (name without colons) from the message \
                     `message_ts`, such as one added with slack_add_reaction. Other people's \
                     reactions can't be removed. If the user has no such reaction there, the call \
-                    still succeeds and `result` says so. Slack's MCP server has no such tool, so \
-                    PR Nexus calls Slack's reactions.remove with the user's own sign-in.{AFTER}"
+                    still succeeds and `result` says so.{AFTER}"
             )),
+            false,
             schema_for_type::<ReactionArgs>,
             |state, args| propose::<ReactionArgs>(state, args, REMOVE_REACTION),
         ),
@@ -225,6 +247,7 @@ pub fn send_tools() -> Vec<ToolSpec> {
                     free plan.{AFTER} With the channel allowlist it always waits, since a canvas \
                     has no channel."
             )),
+            false,
             schema_for_type::<CanvasArgs>,
             propose_canvas,
         ),
@@ -235,10 +258,9 @@ pub fn send_tools() -> Vec<ToolSpec> {
                 "Edit the text of a message the user posted. `channel_id` and `message_ts` \
                     name the message; `text` replaces its whole text (standard Markdown, as for \
                     slack_send_message). Slack only lets the user edit their own messages, and a \
-                    workspace can limit how long after posting they can be edited. Slack's MCP \
-                    server has no edit tool, so PR Nexus calls Slack's chat.update with the \
-                    same sign-in.{AFTER}"
+                    workspace can limit how long after posting they can be edited.{AFTER}"
             )),
+            true,
             schema_for_type::<UpdateArgs>,
             propose_update,
         ),
@@ -468,7 +490,7 @@ pub struct UpdateArgs {
 #[serde(deny_unknown_fields)]
 pub struct ProposalArgs {
     /// `proposal_id` from the send.
-    pub proposal_id: u64,
+    pub proposal_id: String,
 }
 
 /// The one exposed workspace `workspace` names; "all" and none are refused.
@@ -678,7 +700,7 @@ fn submit(
     let caller = session::current();
     let others = state
         .slack_proxy
-        .read_elsewhere(caller.session.as_deref(), ws.qualifier());
+        .prior_reads(state, caller.session.as_deref(), ws.qualifier());
     let settings = config::load(&state.store)?;
     let held = match &channel {
         Some(channel) => hold(settings.slack_send_mode, others, || {
@@ -699,6 +721,7 @@ fn submit(
     });
     let proposal = lock(&state.slack_proxy.proposals).push(Proposal {
         id: 0,
+        token: String::new(),
         created_at: Utc::now().to_rfc3339(),
         client: caller.client.clone(),
         tool: tool.to_owned(),
@@ -973,10 +996,16 @@ fn explain(tool: &str, mut err: AppError) -> AppError {
     err
 }
 
+/// A random, unguessable `proposal_id` for agents (128 bits, hex).
+pub(super) fn new_token() -> String {
+    let bytes: [u8; 16] = rand::random();
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// What the agent sees of a proposal.
 pub(super) fn agent_view(proposal: &Proposal) -> Value {
     json!({
-        "proposal_id": proposal.id,
+        "proposal_id": proposal.token,
         "status": proposal.status,
         "tool": proposal.tool,
         "workspace": proposal.workspace,
@@ -1023,10 +1052,10 @@ fn agent_message(proposal: &Proposal) -> String {
 
 fn get_proposal(state: &AppState, arguments: JsonObject) -> Result<Value, AppError> {
     let ProposalArgs { proposal_id } = parse(arguments)?;
-    let session = session::current().session;
+    let caller = session::current();
     let mut proposals = lock(&state.slack_proxy.proposals);
-    match proposals.get_mut(proposal_id) {
-        Some(proposal) if proposal.session == session => Ok(agent_view(proposal)),
+    match proposals.get_by_token_mut(proposal_id.trim()) {
+        Some(proposal) if proposal.visible_to(&caller) => Ok(agent_view(proposal)),
         _ => Err(AppError::new(
             "not_found",
             format!("No Slack proposal {proposal_id} in this session"),

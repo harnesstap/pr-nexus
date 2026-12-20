@@ -114,7 +114,7 @@ pub fn list_tool() -> ToolSpec {
             `post_at_iso`, and `text`. Name the workspace in `workspace`; narrow with `channel_id`; page \
             with `next_cursor`. Slack lists only messages scheduled through its API with the user's \
             PR Nexus sign-in, such as by slack_schedule_message: messages scheduled in the Slack app \
-            are not listed. PR Nexus calls Slack's chat.scheduledMessages.list.",
+            are not listed.",
         capability: Capability::SlackReads,
         destructive: false,
         idempotent: true,

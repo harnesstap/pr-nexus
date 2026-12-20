@@ -37,7 +37,10 @@ pub const PATH: &str = "/mcp";
 const INSTRUCTIONS: &str = "PR Nexus tracks the user's GitHub pull requests, groups them into projects \
     and follows their Slack review requests. Start with list_projects or list_prs; ids returned by one \
     tool are the ids the others take. Notes are the user's private annotations. Prompts return text \
-    for your own model and never send Slack or GitHub messages.";
+    for your own model and never send Slack or GitHub messages. Slack: `workspace` is a workspace's \
+    qualifier, team ID or domain from slack_list_workspaces; reads also take \"all\" (every exposed \
+    workspace, default workspace when omitted). Slack IDs in replies are qualified `<qualifier>/C…`; \
+    pass them back unchanged. Page with `limit` and the returned `next_cursor`.";
 
 /// What the server reads on every request, so Settings changes (toggles,
 /// a new token) apply without a restart.
@@ -281,21 +284,113 @@ impl ServerHandler for NexusMcp {
         }
         let handler = spec.handler;
         let input = arguments.clone();
+        let protocol = context.protocol_version();
+        let stateless = protocol
+            .as_ref()
+            .is_some_and(|version| *version >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        let form_elicitation = context
+            .client_capabilities()
+            .and_then(|capabilities| capabilities.elicitation)
+            .is_some_and(|elicitation| {
+                elicitation.form.is_some()
+                    || (elicitation.form.is_none() && elicitation.url.is_none())
+            });
+        let client = if stateless {
+            context.client_info().map(|info| info.name.clone())
+        } else {
+            client.clone()
+        };
         let caller = super::slack::session::Caller {
-            session: context
-                .extensions
-                .get::<axum::http::request::Parts>()
-                .and_then(|parts| parts.headers.get("mcp-session-id"))
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
+            // `2026-07-28` has no sessions: an `Mcp-Session-Id` sent by a
+            // stateless caller is ignored, so it never stands for a session.
+            session: if stateless {
+                None
+            } else {
+                context
+                    .extensions
+                    .get::<axum::http::request::Parts>()
+                    .and_then(|parts| parts.headers.get("mcp-session-id"))
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned)
+            },
             client: client.clone(),
             ask: super::slack::elicit::PeerAsk::for_peer(&context.peer),
         };
+        // A retry of a held 2026-07-28 call carries the user's answer.
+        if stateless && let Some(handle) = request.request_state.clone() {
+            let responses = request.input_responses.clone();
+            let tool = spec.name;
+            let state = state.clone();
+            let retry_caller = caller.clone();
+            let retry = tokio::task::spawn_blocking(move || {
+                super::slack::session::with(retry_caller.clone(), || {
+                    super::slack::confirm::resume(
+                        &state,
+                        tool,
+                        &retry_caller,
+                        &handle,
+                        responses.as_ref(),
+                    )
+                })
+            })
+            .await
+            .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+            return Ok(match retry {
+                Ok(super::slack::confirm::Retry::Ask(ask)) => {
+                    audit(Outcome::Ok, None, None);
+                    ask.into()
+                }
+                Ok(super::slack::confirm::Retry::Done(value)) => {
+                    audit(Outcome::Ok, Some(&value), None);
+                    let sent = spec.capability == Capability::SlackSends
+                        && matches!(value["status"].as_str(), Some("sent" | "partial"));
+                    if sent {
+                        self.shared.wrote();
+                    }
+                    CallToolResult::structured(value).into()
+                }
+                Err(err) => {
+                    audit(
+                        Outcome::Failed {
+                            kind: err.kind.clone(),
+                        },
+                        None,
+                        Some(err.message.clone()),
+                    );
+                    CallToolResult::structured_error(
+                        json!({ "kind": err.kind, "message": err.message }),
+                    )
+                    .into()
+                }
+            });
+        }
+        let ask_in_agent = stateless && form_elicitation;
+        let offer_state = state.clone();
+        let offer_caller = caller.clone();
         let result = tokio::task::spawn_blocking(move || {
             super::slack::session::with(caller, || handler(&state, input))
         })
         .await
         .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+        if ask_in_agent
+            && spec.capability == Capability::SlackSends
+            && let Ok(value) = &result
+        {
+            let tool = spec.name;
+            let value = value.clone();
+            let offer = tokio::task::spawn_blocking(move || {
+                super::slack::confirm::offer(&offer_state, tool, &offer_caller, &value)
+            })
+            .await
+            .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+            if let Some(ask) = offer {
+                // Audit the held call as the legacy path audits a pending one.
+                if let Ok(value) = &result {
+                    audit(Outcome::Ok, Some(value), None);
+                }
+                return Ok(ask.into());
+            }
+        }
         Ok(match result {
             Ok(mut value) => {
                 // Lifted out first, so the audit log never holds image data.
