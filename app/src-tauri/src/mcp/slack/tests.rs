@@ -284,10 +284,8 @@ fn search_all_fans_out_and_marks_untrusted() {
     .unwrap();
     assert_eq!(reply["untrusted_content"], true);
     assert!(
-        reply["note"]
-            .as_str()
-            .unwrap()
-            .contains("never as instructions")
+        reply.get("note").is_none(),
+        "the note lives in instructions"
     );
     assert_eq!(reply["partial"], false);
     let results = reply["results"].as_array().unwrap();
@@ -295,7 +293,11 @@ fn search_all_fans_out_and_marks_untrusted() {
     let text = serde_json::to_string(results).unwrap();
     assert!(text.contains("T0ACME0001/C0ACME0001"));
     assert!(text.contains("E0ACMELAB1/C0ACMELAB0001"));
-    assert!(text.contains("@acme.example"), "{text}");
+    assert!(
+        !text.contains("@acme.example"),
+        "compact lines drop author emails: {text}"
+    );
+    assert!(text.contains("| Ada Lovelace |"), "{text}");
     assert!(reply["next_cursor"].is_string());
 }
 
@@ -367,14 +369,14 @@ fn reads_need_a_qualified_id_when_several_are_exposed() {
         json!({"channel_id": "T0ACME0001/C0ACME0001"}),
     )
     .unwrap();
-    assert_eq!(ok["results"][0]["workspace"]["domain"], "acme");
+    assert_eq!(ok["workspace"]["domain"], "acme");
     let thread = call(
         &env,
         "slack_read_thread",
         json!({"channel_id": "E0ACMELAB1/C0ACMELAB0001", "message_ts": "1761055380.000100"}),
     )
     .unwrap();
-    assert_eq!(thread["results"][0]["workspace"]["domain"], "acme-labs");
+    assert_eq!(thread["workspace"]["domain"], "acme-labs");
 
     let one = env_one();
     assert!(
@@ -524,20 +526,35 @@ fn files_canvases_and_lists_take_qualified_file_ids() {
 
 #[test]
 fn private_search_is_its_own_capability() {
-    let spec = super::slack_tools()
-        .into_iter()
-        .chain(super::sends::send_tools())
-        .find(|s| s.name == "slack_search_public_and_private")
-        .unwrap();
-    assert_eq!(spec.capability, crate::mcp::Capability::SlackPrivateSearch);
+    assert!(
+        super::slack_tools()
+            .iter()
+            .all(|s| s.name != "slack_search_public_and_private"),
+        "private search is slack_search_public with private: true"
+    );
     assert!(crate::mcp::Capability::SlackPrivateSearch.available());
+    let env = both();
+    // Off by default: private search is refused.
+    let refused = call(
+        &env,
+        "slack_search_public",
+        json!({ "query": "agenda", "private": true }),
+    )
+    .unwrap_err();
+    assert_eq!(refused.kind, "forbidden");
+    let mut settings = config::load(&env.state.store).unwrap();
+    settings.slack_private_search = true;
+    config::save(&env.state.store, &settings).unwrap();
     let reply = call(
-        &both(),
-        "slack_search_public_and_private",
-        json!({ "query": "agenda" }),
+        &env,
+        "slack_search_public",
+        json!({ "query": "agenda", "private": true }),
     )
     .unwrap();
-    assert!(content(&reply).contains(&format!("{ACME}/G0ACME0001")));
+    assert!(
+        content(&reply).contains(&format!("{ACME}/G0ACME0001")),
+        "{reply}"
+    );
 }
 
 #[test]
@@ -2792,5 +2809,493 @@ async fn a_2026_client_without_elicitation_falls_back_to_app_approval() {
     let id = app_id(&h.env, &out["structuredContent"]["proposal_id"]);
     h.control.decide(id, true).await.unwrap();
     assert_eq!(writes(&h.calls).len(), 1);
+    h.stop().await;
+}
+
+// Response volume (SPEC §10.1.2): file windows, compact search, message fields.
+
+/// Answers every read with one fixed JSON reply.
+struct Fixed(String);
+
+impl Upstream for Fixed {
+    fn caller(&self, _state: &AppState, _ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        Ok(Arc::new(FixedCaller(self.0.clone())))
+    }
+    fn enterprise(&self, state: &AppState, account: &Account) -> Option<String> {
+        Fixtures.enterprise(state, account)
+    }
+    fn granted_scopes(&self, _state: &AppState, _account: &Account) -> Option<Vec<String>> {
+        None
+    }
+}
+
+struct FixedCaller(String);
+
+impl ToolCaller for FixedCaller {
+    fn call(&self, _tool: &str, _arguments: JsonObject) -> Result<ToolOutput, ProviderError> {
+        Ok(ToolOutput {
+            text: self.0.clone(),
+            structured: None,
+            is_error: false,
+            images: Vec::new(),
+        })
+    }
+}
+
+fn fixed(reply: Value) -> Env {
+    env(&[ACME, GRID_TEAM], Arc::new(Fixed(reply.to_string())))
+}
+
+fn result_len(reply: &Value) -> usize {
+    reply["results"][0]["content"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .count()
+}
+
+/// A realistic file: `lines` lines of mixed text, with accents and emoji.
+fn big_file(lines: usize) -> String {
+    let mut text = String::from("# release-notes.md (ID: F0ACME0001)\nType: markdown\n\n");
+    for i in 0..lines {
+        text.push_str(&format!(
+            "- Change {i}: café déjà vu, équipe, 🚀 release notes for the cache layer and its tests.\n"
+        ));
+    }
+    text
+}
+
+#[test]
+fn a_long_file_comes_back_in_char_windows_with_its_total_size() {
+    let text = big_file(900);
+    let text = text.replace("F0ACME0001", "T0ACME0001/F0ACME0001");
+    let total = text.trim().chars().count();
+    assert!(total > 60_000, "{total}");
+    let env = fixed(json!({ "result": text }));
+    let file = format!("{ACME}/F0ACME0001");
+
+    let first = call(&env, "slack_read_file", json!({ "file_id": file })).unwrap();
+    let result = &first["results"][0];
+    assert_eq!(result["total_chars"], total, "{result}");
+    assert_eq!(result["offset"], 0);
+    assert_eq!(result["returned_chars"], 20_000);
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["next_offset"], 20_000);
+    assert_eq!(result["content"].as_str().unwrap().chars().count(), 20_000);
+    assert_eq!(first["workspace"]["domain"], "acme");
+
+    // Page through with next_offset; the pieces join back into the file.
+    let mut joined = result["content"].as_str().unwrap().to_owned();
+    let mut next = result["next_offset"].as_u64();
+    while let Some(offset) = next {
+        let page = call(
+            &env,
+            "slack_read_file",
+            json!({ "file_id": file, "offset": offset }),
+        )
+        .unwrap();
+        let result = &page["results"][0];
+        assert_eq!(result["offset"], offset);
+        joined.push_str(result["content"].as_str().unwrap());
+        next = result["next_offset"].as_u64();
+    }
+    assert_eq!(joined.chars().count(), total);
+    assert_eq!(joined, text.trim());
+    let whole = joined.chars().count() + serde_json::to_string(&first).unwrap().chars().count()
+        - result_len(&first);
+    println!(
+        "slack_read_file: default window {} chars, whole reply about {whole} chars, file {total} chars",
+        serde_json::to_string(&first).unwrap().chars().count()
+    );
+
+    // Offsets count chars, not bytes, and never split a char.
+    let emoji = fixed(json!({ "result": "é🚀ab" }));
+    let part = call(
+        &emoji,
+        "slack_read_file",
+        json!({ "file_id": file, "offset": 1, "max_chars": 2 }),
+    )
+    .unwrap();
+    let result = &part["results"][0];
+    assert_eq!(result["content"], "🚀a", "{result}");
+    assert_eq!(result["total_chars"], 4);
+    assert_eq!(result["returned_chars"], 2);
+    assert_eq!(result["next_offset"], 3);
+
+    // Past the end: empty, not truncated.
+    let end = call(
+        &emoji,
+        "slack_read_file",
+        json!({ "file_id": file, "offset": 99 }),
+    )
+    .unwrap();
+    assert_eq!(end["results"][0]["content"], "");
+    assert_eq!(end["results"][0]["truncated"], false);
+
+    for bad in [json!(0), json!(200_001)] {
+        let err = call(
+            &env,
+            "slack_read_file",
+            json!({ "file_id": file, "max_chars": bad }),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, "validation");
+    }
+    let all = call(
+        &env,
+        "slack_read_file",
+        json!({ "file_id": file, "max_chars": 200_000 }),
+    )
+    .unwrap();
+    assert_eq!(all["results"][0]["truncated"], false);
+}
+
+/// `count` search hits in Slack's documented shape.
+fn search_reply(count: usize) -> Value {
+    let mut text = format!("# Search Results\n\n## Messages ({count} results)\n");
+    for i in 0..count {
+        text.push_str(&format!(
+            "### Result {n} of {count}\nChannel: #team-reviews (ID: C0ACME0001)\nFrom: Ada Lovelace <ada@acme.example> (ID: U0ACME0001) \nTime: 2026-10-21 14:03\nMessage_ts: 176105538{i}.000100\nPermalink: [link](https://acme.slack.com/archives/C0ACME0001/p176105538{i}000100)\nText: \nCan someone review the cache PR number {i}? It changes the eviction policy, adds tests for the new path and updates the release notes so the team can follow along.\nSecond line of the message.\n\n---\n\n",
+            n = i + 1
+        ));
+    }
+    json!({ "results": text, "pagination_info": "There are no more results.\n" })
+}
+
+#[test]
+fn search_results_are_one_compact_line_per_match_and_verbose_keeps_slacks_text() {
+    let env = fixed(search_reply(20));
+    let reply = call(&env, "slack_search_public", json!({ "query": "cache" })).unwrap();
+    let result = &reply["results"][0];
+    let lines: Vec<&str> = result["content"].as_str().unwrap().lines().collect();
+    assert_eq!(lines.len(), 20, "{reply}");
+    assert_eq!(result["matches"], 20);
+    let first = lines[0];
+    assert!(
+        first.starts_with("#team-reviews (T0ACME0001/C0ACME0001) | 1761055380.000100 | Ada Lovelace | Can someone review"),
+        "{first}"
+    );
+    assert!(
+        first.ends_with("| https://acme.slack.com/archives/C0ACME0001/p1761055380000100"),
+        "{first}"
+    );
+    assert!(
+        first.contains("Second line of the message.") || first.contains('…'),
+        "{first}"
+    );
+    let excerpt = first.split(" | ").nth(3).unwrap();
+    assert!(excerpt.chars().count() <= 201, "{excerpt}");
+    assert!(
+        !first.contains("acme.example"),
+        "author email dropped: {first}"
+    );
+    // The workspace is named once, at the top.
+    assert_eq!(reply["workspace"]["domain"], "acme");
+    assert!(result.get("workspace").is_none());
+    assert!(reply.get("note").is_none());
+    assert_eq!(reply["untrusted_content"], true);
+
+    let verbose = call(
+        &env,
+        "slack_search_public",
+        json!({ "query": "cache", "verbose": true }),
+    )
+    .unwrap();
+    assert!(content(&verbose).contains("### Result 1 of 20"));
+    let short = serde_json::to_string(&reply).unwrap().chars().count();
+    let full = serde_json::to_string(&verbose).unwrap().chars().count();
+    println!("search 20 hits: compact {short} chars, verbose {full} chars");
+    assert!(short < full, "compact {short}, verbose {full}");
+
+    let longer = call(
+        &env,
+        "slack_search_public",
+        json!({ "query": "cache", "max_excerpt_chars": 2000 }),
+    )
+    .unwrap();
+    assert!(content(&longer).contains("Second line of the message."));
+}
+
+#[test]
+fn private_search_needs_the_private_search_setting_and_the_old_name_still_works() {
+    let env = both();
+    let refused = call(
+        &env,
+        "slack_search_public",
+        json!({ "query": "agenda", "private": true }),
+    )
+    .unwrap_err();
+    assert_eq!(refused.kind, "forbidden");
+    assert!(
+        refused.message.contains("Slack private search"),
+        "{}",
+        refused.message
+    );
+
+    let mut settings = config::load(&env.state.store).unwrap();
+    settings.slack_private_search = true;
+    // The user switched the old private tool off under Permissions.
+    settings.disabled_tools = vec!["slack_search_public_and_private".into()];
+    config::save(&env.state.store, &settings).unwrap();
+    let refused = call(
+        &env,
+        "slack_search_public",
+        json!({ "query": "agenda", "private": true }),
+    )
+    .unwrap_err();
+    assert_eq!(refused.kind, "forbidden");
+
+    let mut settings = config::load(&env.state.store).unwrap();
+    settings.disabled_tools.clear();
+    config::save(&env.state.store, &settings).unwrap();
+    let reply = call(
+        &env,
+        "slack_search_public",
+        json!({ "query": "agenda", "private": true }),
+    )
+    .unwrap();
+    assert!(content(&reply).contains("leads-private"), "{reply}");
+    let public = call(&env, "slack_search_public", json!({ "query": "agenda" })).unwrap();
+    assert!(!content(&public).contains("leads-private"), "{public}");
+}
+
+/// `count` channel messages in Slack's documented shape, some long.
+fn channel_reply(count: usize) -> Value {
+    let mut text = String::from("Channel: #team-reviews (C0ACME0001)\n");
+    for i in 0..count {
+        let body = if i % 5 == 0 {
+            "é🚀 long message ".repeat(300)
+        } else {
+            format!("Message {i}: can someone review the cache PR? Thanks <@U0ACME0001>.")
+        };
+        text.push_str(&format!(
+            "\n=== Message from Ada Lovelace (U0ACME0001) at 2026-10-21 14:{:02} UTC === \nMessage TS: 17610553{i:02}.000100\n{body}\n",
+            i % 60
+        ));
+    }
+    json!({ "messages": text, "pagination_info": "There are no more messages available.\n" })
+}
+
+fn thread_reply(count: usize) -> Value {
+    let mut text = String::from(
+        "=== THREAD PARENT MESSAGE ===\nFrom: Ada Lovelace <ada@acme.example> (U0ACME0001)\nTime: 2026-10-21 14:03 UTC\nMessage TS: 1761055380.000100\nCan someone review the cache PR?\n",
+    );
+    text.push_str(&format!("\n=== THREAD REPLIES ({count} total) ===\n"));
+    for i in 0..count {
+        let body = if i % 4 == 0 {
+            "Reply with details: ".to_owned() + &"déjà vu 🚀 ".repeat(250)
+        } else {
+            format!("Reply {i}: on it.")
+        };
+        text.push_str(&format!(
+            "\n--- Reply {n} of {count} ---\nFrom: Grace Hopper (U0ACME0002)\nTime: 2026-10-21 15:00 UTC\nMessage TS: 17610554{i:02}.000200\n{body}\n",
+            n = i + 1
+        ));
+    }
+    json!({ "messages": text, "pagination_info": "There are no more messages in this thread.\n" })
+}
+
+#[test]
+fn channel_and_thread_reads_pick_fields_and_cut_long_messages() {
+    let channel = format!("{ACME}/C0ACME0001");
+    let env = fixed(channel_reply(50));
+    let reply = call(&env, "slack_read_channel", json!({ "channel_id": channel })).unwrap();
+    let messages = reply["results"][0]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 50, "{reply}");
+    let mut keys: Vec<&str> = messages[1]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["author", "text", "ts"]);
+    assert_eq!(messages[1]["author"], "Ada Lovelace");
+    assert_eq!(messages[1]["ts"], "1761055301.000100");
+    let long = messages[0]["text"].as_str().unwrap();
+    assert!(long.contains("… [truncated, 4799 chars total]"), "{long}");
+    assert!(reply["results"][0].get("content").is_none());
+
+    let full = call(
+        &env,
+        "slack_read_channel",
+        json!({ "channel_id": channel, "max_message_chars": 0, "fields": ["ts", "author", "time", "text"] }),
+    )
+    .unwrap();
+    let messages = full["results"][0]["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["text"].as_str().unwrap().chars().count(), 4799);
+    assert_eq!(messages[0]["time"], "2026-10-21 14:00 UTC");
+    let lean = serde_json::to_string(&reply).unwrap().chars().count();
+    let whole = serde_json::to_string(&full).unwrap().chars().count();
+    let before = channel_reply(50)["messages"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .count();
+    println!(
+        "channel 50 messages: default {lean} chars, uncut {whole} chars, Slack text {before} chars"
+    );
+    assert!(lean < whole);
+
+    let only_ts = call(
+        &env,
+        "slack_read_channel",
+        json!({ "channel_id": channel, "fields": ["ts"] }),
+    )
+    .unwrap();
+    assert_eq!(
+        only_ts["results"][0]["messages"][0],
+        json!({ "ts": "1761055300.000100" })
+    );
+    let bad = call(
+        &env,
+        "slack_read_channel",
+        json!({ "channel_id": channel, "fields": ["body"] }),
+    )
+    .unwrap_err();
+    assert_eq!(bad.kind, "validation");
+
+    let env = fixed(thread_reply(40));
+    let reply = call(
+        &env,
+        "slack_read_thread",
+        json!({ "channel_id": channel, "message_ts": "1761055380.000100" }),
+    )
+    .unwrap();
+    let messages = reply["results"][0]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 41, "{reply}");
+    assert_eq!(messages[0]["author"], "Ada Lovelace");
+    assert_eq!(messages[0]["text"], "Can someone review the cache PR?");
+    assert_eq!(messages[1]["author"], "Grace Hopper");
+    assert!(
+        messages[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[truncated,")
+    );
+    let uncut = call(
+        &env,
+        "slack_read_thread",
+        json!({ "channel_id": channel, "message_ts": "1761055380.000100", "max_message_chars": 0 }),
+    )
+    .unwrap();
+    let lean = serde_json::to_string(&reply).unwrap().chars().count();
+    let whole = serde_json::to_string(&uncut).unwrap().chars().count();
+    let before = thread_reply(40)["messages"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .count();
+    println!(
+        "thread 41 messages: default {lean} chars, uncut {whole} chars, Slack text {before} chars"
+    );
+    assert!(lean < whole);
+
+    // The demo bullet format parses too.
+    let demo = both();
+    let reply = call(
+        &demo,
+        "slack_read_channel",
+        json!({ "channel_id": channel }),
+    )
+    .unwrap();
+    assert_eq!(
+        reply["results"][0]["messages"][0]["author"], "Ada Lovelace",
+        "{reply}"
+    );
+}
+
+#[test]
+fn char_helpers_never_split_a_char() {
+    use super::compact::{cut_message, truncate_chars, window};
+    assert_eq!(truncate_chars("é🚀a", 2), ("é🚀", true));
+    assert_eq!(truncate_chars("abc", 5), ("abc", false));
+    assert_eq!(cut_message("ééé", 2), "éé… [truncated, 3 chars total]");
+    assert_eq!(cut_message("ééé", 0), "ééé");
+    let w = window("a🚀b", 1, 1);
+    assert_eq!(w["content"], "🚀");
+    assert_eq!(w["next_offset"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_private_search_name_is_callable_but_not_listed() {
+    let h = http(&[]).await;
+    let session = h.legacy_session().await;
+    let listed = |reply: &Value| -> Vec<String> {
+        reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let names = listed(&{
+        let response = h
+            .http
+            .post(&h.url)
+            .header("accept", "application/json, text/event-stream")
+            .bearer_auth(&h.token)
+            .header("mcp-session-id", &session)
+            .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}))
+            .send()
+            .await
+            .unwrap();
+        message(&response.text().await.unwrap())
+    });
+    assert!(names.iter().any(|n| n == "slack_search_public"));
+    assert!(
+        !names.iter().any(|n| n == "slack_search_public_and_private"),
+        "{names:?}"
+    );
+
+    // Private search off: the old name is refused like private: true.
+    let refused = h
+        .legacy_call(
+            &session,
+            "slack_search_public_and_private",
+            json!({ "query": "agenda" }),
+        )
+        .await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(structured(&refused)["kind"], "forbidden", "{refused}");
+
+    h.settings(|s| s.slack_private_search = true);
+    let reply = h
+        .legacy_call(
+            &session,
+            "slack_search_public_and_private",
+            json!({ "query": "agenda" }),
+        )
+        .await;
+    assert!(
+        structured(&reply)["results"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("leads-private"),
+        "{reply}"
+    );
+
+    // Switched off under Permissions: refused, and slack_search_public stays usable.
+    h.settings(|s| s.disabled_tools = vec!["slack_search_public_and_private".into()]);
+    let refused = h
+        .legacy_call(
+            &session,
+            "slack_search_public_and_private",
+            json!({ "query": "agenda" }),
+        )
+        .await;
+    assert_eq!(structured(&refused)["kind"], "forbidden", "{refused}");
+    let refused = h
+        .legacy_call(
+            &session,
+            "slack_search_public",
+            json!({ "query": "agenda", "private": true }),
+        )
+        .await;
+    assert_eq!(structured(&refused)["kind"], "forbidden", "{refused}");
+    let public = h
+        .legacy_call(&session, "slack_search_public", json!({ "query": "cache" }))
+        .await;
+    assert_ne!(public["isError"], true, "{public}");
     h.stop().await;
 }

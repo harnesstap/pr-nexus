@@ -40,6 +40,17 @@ impl ToolSpec {
     pub fn tool(&self) -> Tool {
         let mut schema = (*super::profiles::with_arg((self.input_schema)())).clone();
         compact_schema(&mut schema);
+        if self.name == "list_prs"
+            && let Some(Value::Object(properties)) = schema.get_mut("properties")
+        {
+            properties.insert(
+                "verbose".into(),
+                json!({
+                    "type": "boolean",
+                    "description": "Every list field instead of the short item. Default false.",
+                }),
+            );
+        }
         let read_only = matches!(
             self.capability,
             Capability::Reads | Capability::SlackReads | Capability::SlackPrivateSearch
@@ -173,8 +184,8 @@ fn read_tools() -> Vec<ToolSpec> {
             title: "List pull requests",
             description: "List synced pull requests, starred first, then most recently updated. Every filter narrows; \
                 omit a filter to not filter on it. Filters and statuses are described in the input schema. \
-                Each item lists its `statuses`, `starred`, `project_ids`, checks, review state and Slack request (`slack`, \
-                null when none). Returns `items`, `total` (over all pages) and `next_cursor`. Review requests sync \
+                Items are short by default (triage fields, plus the Slack request when there is one); \
+                `verbose: true` returns every list field, and `get_pr` gives one PR in full. Returns `items`, `total` (over all pages) and `next_cursor`. Review requests sync \
                 lazily, newest first: `reviews` says how many of GitHub's `total` are loaded and whether the list \
                 is `partial`; pass `more_reviews: true` or `review_search` to fetch more.",
             capability: Capability::Reads,
@@ -326,7 +337,17 @@ fn get_project(state: &AppState, arguments: JsonObject) -> Result<Value, AppErro
     Ok(json!({ "project": project, "prs": page }))
 }
 
-fn list_prs(state: &AppState, arguments: JsonObject) -> Result<Value, AppError> {
+fn list_prs(state: &AppState, mut arguments: JsonObject) -> Result<Value, AppError> {
+    let verbose = match arguments.remove("verbose") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(verbose)) => verbose,
+        Some(_) => {
+            return Err(AppError::new(
+                "validation",
+                "Invalid arguments: verbose must be true or false",
+            ));
+        }
+    };
     let filter: PrFilter = parse(arguments)?;
     check_limit(filter.limit)?;
     // Review requests sync lazily (§6): the first read asks for them and
@@ -341,10 +362,93 @@ fn list_prs(state: &AppState, arguments: JsonObject) -> Result<Value, AppError> 
         crate::state::search_reviews(state, terms)?;
     }
     let mut value = to_value(prs::list_prs(state, &filter)?)?;
+    if !verbose {
+        compact_prs(&mut value);
+    }
     if let Value::Object(map) = &mut value {
         map.insert("reviews".into(), reviews_value(state));
+        if !verbose {
+            map.insert("detail".into(), Value::from("compact"));
+        }
     }
     Ok(value)
+}
+
+/// The short `list_prs` item: the triage facts, without the UI-only and
+/// nested detail `get_pr` still returns.
+const COMPACT_PR_FIELDS: [&str; 15] = [
+    "id",
+    "number",
+    "repo",
+    "title",
+    "author_login",
+    "state",
+    "is_draft",
+    "starred",
+    "statuses",
+    "checks",
+    "review_decision",
+    "conflicts",
+    "unresolved_threads",
+    "updated_at",
+    "project_ids",
+];
+
+fn compact_prs(value: &mut Value) {
+    let Some(items) = value["items"].as_array_mut() else {
+        return;
+    };
+    for item in items.iter_mut() {
+        let Some(full) = item.as_object() else {
+            continue;
+        };
+        let mut short = serde_json::Map::new();
+        for field in COMPACT_PR_FIELDS {
+            match full.get(field) {
+                // Leave out defaults that say nothing.
+                None | Some(Value::Null) => {}
+                Some(Value::Bool(false))
+                    if matches!(field, "is_draft" | "starred" | "conflicts") => {}
+                Some(Value::Array(list)) if list.is_empty() => {}
+                Some(found) => {
+                    short.insert(field.to_owned(), found.clone());
+                }
+            }
+        }
+        if let Some(slack) = full.get("slack").filter(|slack| slack.is_object()) {
+            let mut brief = serde_json::Map::new();
+            for (from, to) in [
+                ("channel_name", "channel"),
+                ("requested_at", "requested_at"),
+                ("bump_count", "bumps"),
+                ("permalink", "permalink"),
+            ] {
+                if let Some(found) = slack.get(from).filter(|v| !v.is_null()) {
+                    brief.insert(to.to_owned(), found.clone());
+                }
+            }
+            short.insert("slack".into(), Value::Object(brief));
+        }
+        if let Some(waiting) = full
+            .get("pending_reviewers")
+            .and_then(Value::as_array)
+            .filter(|list| !list.is_empty())
+        {
+            let names: Vec<Value> = waiting
+                .iter()
+                .filter_map(|reviewer| reviewer.get("login").cloned())
+                .collect();
+            short.insert("pending_reviewers".into(), Value::Array(names));
+        }
+        if let Some(notes) = full
+            .get("readiness_notes")
+            .and_then(Value::as_array)
+            .filter(|list| !list.is_empty())
+        {
+            short.insert("readiness_notes".into(), Value::Array(notes.clone()));
+        }
+        *item = Value::Object(short);
+    }
 }
 
 /// Where the lazy review-request sync stands, and how to read more.

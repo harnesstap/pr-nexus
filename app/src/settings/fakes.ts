@@ -127,7 +127,7 @@ export const SAMPLE_MCP_TOOLS: McpToolInfo[] = [
   ...sampleTools("slack_reads", [
     ["slack_list_workspaces", "The Slack workspaces the user exposed to agents."],
     ["slack_resolve", "Turn a Slack link or ID into tool arguments."],
-    ["slack_search_public", "Search messages in public channels."],
+    ["slack_search_public", "Search Slack messages."],
     ["slack_search_channels", "Find channels by name or topic."],
     ["slack_search_users", "Find people by name, title or handle."],
     ["slack_list_user_channels", "Channels the user is a member of."],
@@ -141,9 +141,6 @@ export const SAMPLE_MCP_TOOLS: McpToolInfo[] = [
     ["slack_read_canvas", "One canvas as Markdown."],
     ["slack_read_list", "The items of one Slack list."],
     ["slack_list_scheduled_messages", "The messages scheduled for later."],
-  ]),
-  ...sampleTools("slack_private_search", [
-    ["slack_search_public_and_private", "Search messages, including private channels and DMs."],
   ]),
   ...sampleTools("slack_sends", [
     ["slack_send_message", "Send a message to a channel or a person."],

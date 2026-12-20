@@ -1605,7 +1605,7 @@ async fn tools_list_schemas_are_compact_valid_and_bounded() {
     let session = h.session().await;
     let list = h.rpc(&session, 2, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 44);
+    assert_eq!(tools.len(), 43);
     fn check(schema: &Value, refs: &mut Vec<String>) {
         match schema {
             Value::Object(map) => {
@@ -1668,7 +1668,7 @@ async fn tools_list_schemas_are_compact_valid_and_bounded() {
         .len();
     assert!(
         bytes <= 47_000,
-        "tools/list grew to {bytes} bytes; keep it compact (was 45,847)"
+        "tools/list grew to {bytes} bytes; keep it compact (was 46,324)"
     );
 }
 
