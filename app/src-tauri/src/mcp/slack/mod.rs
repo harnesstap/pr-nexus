@@ -10,6 +10,7 @@
 //! Prepared for personal use: the user's own internal Slack apps, on
 //! 127.0.0.1, for agents on the same computer.
 
+pub mod confirm;
 pub mod cursor;
 pub mod elicit;
 pub mod fixtures;

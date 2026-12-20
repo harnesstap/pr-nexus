@@ -38,28 +38,49 @@ pub struct ToolSpec {
 
 impl ToolSpec {
     pub fn tool(&self) -> Tool {
+        let mut schema = (*super::profiles::with_arg((self.input_schema)())).clone();
+        compact_schema(&mut schema);
         let read_only = matches!(
             self.capability,
             Capability::Reads | Capability::SlackReads | Capability::SlackPrivateSearch
         );
         debug_assert!(!read_only || (!self.destructive && self.idempotent));
-        Tool::new(
-            self.name,
-            self.description,
-            super::profiles::with_arg((self.input_schema)()),
-        )
-        .with_title(self.title)
-        .with_annotations(
-            ToolAnnotations::with_title(self.title)
-                .read_only(read_only)
-                .destructive(self.destructive)
-                .idempotent(self.idempotent)
-                .open_world(!matches!(
-                    self.capability,
-                    Capability::Reads | Capability::LocalWrites
-                )),
-        )
+        Tool::new(self.name, self.description, Arc::new(schema))
+            .with_title(self.title)
+            .with_annotations(
+                ToolAnnotations::with_title(self.title)
+                    .read_only(read_only)
+                    .destructive(self.destructive)
+                    .idempotent(self.idempotent)
+                    .open_world(!matches!(
+                        self.capability,
+                        Capability::Reads | Capability::LocalWrites
+                    )),
+            )
     }
+}
+
+/// Drop JSON Schema keywords that repeat on every tool without helping an
+/// agent: `$schema`, the root `title` (the tool already has one), `format`
+/// hints such as `uint32` (the `type` and bounds say the same), and
+/// `"default": null` on optional fields.
+fn compact_schema(schema: &mut JsonObject) {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.remove("format");
+                if map.get("default") == Some(&Value::Null) {
+                    map.remove("default");
+                }
+                map.values_mut().for_each(walk);
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    schema.remove("$schema");
+    schema.remove("title");
+    schema.values_mut().for_each(walk);
 }
 
 /// One tool as Settings lists it. `description` is the first sentence of
@@ -151,15 +172,11 @@ fn read_tools() -> Vec<ToolSpec> {
             name: "list_prs",
             title: "List pull requests",
             description: "List synced pull requests, starred first, then most recently updated. Every filter narrows; \
-                omit a filter to not filter on it. `statuses` are PR Nexus's own derived statuses, as in the app's \
-                filter menu (a PR matches if it is in any of them): draft; ready (every mandatory code owner covered); \
-                blocked (owners or rules missing); unknown (readiness not worked out yet); no_review (nobody asked yet); \
-                ci_trouble (failing checks or merge conflicts); declined (changes requested); merge_ready (approved, \
-                green, no conflicts); waiting (asked for review longer ago than review_sla_hours, default 48 hours, not approved); idle (no activity for 7 days). \
+                omit a filter to not filter on it. Filters and statuses are described in the input schema. \
                 Each item lists its `statuses`, `starred`, `project_ids`, checks, review state and Slack request (`slack`, \
-                null when none). Returns `items`, `total` (over all pages) and `next_cursor` (null on the last page). Review requests are \
-                synced lazily, newest first: `reviews` says how many are loaded of GitHub's `total` and whether the list \
-                is `partial`; pass `more_reviews: true` or `review_search` to fetch more from GitHub.",
+                null when none). Returns `items`, `total` (over all pages) and `next_cursor`. Review requests sync \
+                lazily, newest first: `reviews` says how many of GitHub's `total` are loaded and whether the list \
+                is `partial`; pass `more_reviews: true` or `review_search` to fetch more.",
             capability: Capability::Reads,
             destructive: false,
             idempotent: true,
@@ -176,7 +193,7 @@ fn read_tools() -> Vec<ToolSpec> {
                 `dismissed_reviews` (reviewers whose review was dismissed and who have not reviewed since: login, \
                 name, dismissed_at, previous_state, asked_at when the user already asked them in Slack; omitted when \
                 none). To ask one to re-review, find them with `slack_search_users` and DM them with \
-                `slack_send_message` (their user ID as the channel). Reads local data only.",
+                `slack_send_message` (their user ID as the channel).",
             capability: Capability::Reads,
             destructive: false,
             idempotent: true,

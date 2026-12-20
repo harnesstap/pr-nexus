@@ -316,7 +316,7 @@ fn propose(state: &AppState, ws: &Exposed, request: &BulkRequest, card: BulkCard
     let channel = card.target.channel_id.clone();
     let others = state
         .slack_proxy
-        .read_elsewhere(caller.session.as_deref(), ws.qualifier());
+        .prior_reads(state, caller.session.as_deref(), ws.qualifier());
     let held = hold(settings.slack_send_mode, others, || {
         listed(&settings.slack_auto_send_channels, ws, &channel)
     });
@@ -340,6 +340,7 @@ fn propose(state: &AppState, ws: &Exposed, request: &BulkRequest, card: BulkCard
     );
     let proposal = lock(&state.slack_proxy.proposals).push(Proposal {
         id: 0,
+        token: String::new(),
         created_at: Utc::now().to_rfc3339(),
         client: caller.client.clone(),
         tool: "request_reviews".to_owned(),

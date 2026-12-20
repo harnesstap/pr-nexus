@@ -87,7 +87,7 @@ pub fn with_arg(schema: Arc<JsonObject>) -> Arc<JsonObject> {
             ARG.into(),
             json!({
                 "type": "string",
-                "description": "Profile name or id to act on (see list_profiles). Defaults to the active profile."
+                "description": "Profile name or id. Default: the active profile."
             }),
         );
     }

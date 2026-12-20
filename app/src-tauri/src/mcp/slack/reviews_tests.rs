@@ -306,7 +306,12 @@ fn approve_all_leaves_it_pending_until_approved_in_the_app() {
     assert_eq!(result["status"], "pending", "{out}");
     assert_eq!(result["held"]["reason"], "approve_all");
     assert_eq!(posts(&env), 0);
-    let id = result["proposal_id"].as_u64().unwrap();
+    let token = result["proposal_id"].as_str().unwrap().to_owned();
+    let id = sends::list(&env.state)
+        .into_iter()
+        .find(|p| p.token == token)
+        .unwrap()
+        .id;
     let proposal = sends::list(&env.state)
         .into_iter()
         .find(|p| p.id == id)

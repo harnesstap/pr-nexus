@@ -88,7 +88,22 @@ fn call(env: &Env, tool: &str, arguments: Value) -> Result<Value, AppError> {
     let Value::Object(arguments) = arguments else {
         panic!("arguments must be an object")
     };
-    (spec.handler)(&env.state, arguments)
+    // Most tests act as one session-based (2025-*) client; stateless
+    // `2026-07-28` callers are covered over HTTP in `mcp::tests`.
+    if super::session::current().session.is_some() {
+        return (spec.handler)(&env.state, arguments);
+    }
+    as_session("s1", || (spec.handler)(&env.state, arguments))
+}
+
+/// The app-side sequential id of the proposal an agent knows by `proposal_id`.
+fn app_id(env: &Env, token: &Value) -> u64 {
+    let token = token.as_str().expect("proposal_id is a string");
+    super::sends::list(&env.state)
+        .into_iter()
+        .find(|proposal| proposal.token == token)
+        .expect("proposal exists")
+        .id
 }
 
 /// Fixtures, except `acme-labs` fails with a rate limit.
@@ -676,7 +691,7 @@ fn a_send_waits_for_approval_then_slack_answers_as_is() {
         "nothing reaches Slack before approval"
     );
 
-    let id = out["proposal_id"].as_u64().unwrap();
+    let id = app_id(&env, &out["proposal_id"]);
     let listed = super::sends::list(&env.state);
     assert_eq!(listed[0].channel_id.as_deref(), Some(ACME_CHANNEL));
     assert_eq!(listed[0].arguments["message"], "Ship it");
@@ -874,7 +889,7 @@ fn rejected_proposals_never_reach_slack_and_slack_errors_come_back_as_is() {
         json!({ "workspace": "acme", "channel_id": ACME_CHANNEL, "message": "No" }),
     )
     .unwrap();
-    let id = first["proposal_id"].as_u64().unwrap();
+    let id = app_id(&env, &first["proposal_id"]);
     let rejected = super::sends::decide(&env.state, id, false).unwrap();
     assert_eq!(rejected.status, super::sends::Status::Rejected);
     assert!(super::sends::decide(&env.state, id, true).is_err());
@@ -887,7 +902,7 @@ fn rejected_proposals_never_reach_slack_and_slack_errors_come_back_as_is() {
     )
     .unwrap();
     let failed =
-        super::sends::decide(&env.state, second["proposal_id"].as_u64().unwrap(), true).unwrap();
+        super::sends::decide(&env.state, app_id(&env, &second["proposal_id"]), true).unwrap();
     assert_eq!(failed.status, super::sends::Status::Failed);
     assert!(
         failed.error.unwrap()["message"]
@@ -910,7 +925,7 @@ fn approval_needs_slack_sends_still_on() {
     settings.slack_sends = false;
     config::save(&env.state.store, &settings).unwrap();
     let err =
-        super::sends::decide(&env.state, out["proposal_id"].as_u64().unwrap(), true).unwrap_err();
+        super::sends::decide(&env.state, app_id(&env, &out["proposal_id"]), true).unwrap_err();
     assert_eq!(err.kind, "forbidden");
     assert!(writes(&calls).is_empty());
 }
@@ -1132,7 +1147,7 @@ fn no_answer_falls_back_to_approval_in_the_app() {
             .contains("waits for approval in PR Nexus")
     );
     assert!(writes(&calls).is_empty());
-    let id = out["proposal_id"].as_u64().unwrap();
+    let id = app_id(&env, &out["proposal_id"]);
     assert_eq!(
         super::sends::decide(&env.state, id, true).unwrap().status,
         super::sends::Status::Sent
@@ -1329,7 +1344,7 @@ async fn the_in_app_approval_says_where_it_went() {
         crate::mcp::control::McpControl::with_audit(env.state.clone(), kept.clone(), None).unwrap();
     let approve = async |arguments: Value| {
         let out = call(&env, "slack_send_message", arguments).unwrap();
-        let id = out["proposal_id"].as_u64().unwrap();
+        let id = app_id(&env, &out["proposal_id"]);
         let revision = env.state.sync.lock().unwrap().revision;
         control.decide(id, true).await.unwrap();
         assert!(env.state.sync.lock().unwrap().revision > revision);
@@ -1366,7 +1381,7 @@ fn a_canvas_waits_with_the_allowlist_then_is_created_once_approved() {
     assert!(out["channel_id"].is_null());
     assert!(writes(&calls).is_empty(), "nothing reaches Slack first");
 
-    let id = out["proposal_id"].as_u64().unwrap();
+    let id = app_id(&env, &out["proposal_id"]);
     let sent = super::sends::decide(&env.state, id, true).unwrap();
     assert_eq!(sent.status, super::sends::Status::Sent);
     let made = writes(&calls);
@@ -1787,7 +1802,7 @@ fn an_edit_waits_for_approval_then_goes_to_chat_update_once() {
     assert_eq!(out["channel_id"], ACME_CHANNEL);
     assert!(writes(&calls).is_empty(), "nothing reaches Slack first");
 
-    let id = out["proposal_id"].as_u64().unwrap();
+    let id = app_id(&env, &out["proposal_id"]);
     let sent = super::sends::decide(&env.state, id, true).unwrap();
     assert_eq!(sent.status, super::sends::Status::Sent, "{:?}", sent.error);
     let made = writes(&calls);
@@ -1979,7 +1994,7 @@ fn a_reaction_removal_waits_for_approval_then_goes_out_once() {
     assert_eq!(out["held"]["reason"], "not_listed");
     assert!(writes(&calls).is_empty(), "nothing reaches Slack first");
 
-    let id = out["proposal_id"].as_u64().unwrap();
+    let id = app_id(&env, &out["proposal_id"]);
     let sent = super::sends::decide(&env.state, id, true).unwrap();
     assert_eq!(sent.status, super::sends::Status::Sent, "{:?}", sent.error);
     let made = writes(&calls);
@@ -2101,7 +2116,7 @@ fn scheduling_waits_for_approval_then_goes_to_the_web_api_once() {
     let out = call(&env, "slack_schedule_message", schedule()).unwrap();
     assert_eq!(out["status"], "pending", "{out}");
     assert!(writes(&calls).is_empty());
-    let id = out["proposal_id"].as_u64().unwrap();
+    let id = app_id(&env, &out["proposal_id"]);
     let approved = super::sends::decide(&env.state, id, true).unwrap();
     assert_eq!(
         approved.status,
@@ -2224,7 +2239,7 @@ fn cancelling_waits_for_approval_and_checks_the_id() {
     let out = call(&env, "slack_delete_scheduled_message", cancel()).unwrap();
     assert_eq!(out["status"], "pending", "{out}");
     assert!(writes(&calls).is_empty());
-    let id = out["proposal_id"].as_u64().unwrap();
+    let id = app_id(&env, &out["proposal_id"]);
     super::sends::decide(&env.state, id, true).unwrap();
     let made = writes(&calls);
     assert_eq!(made.len(), 1);
@@ -2371,4 +2386,411 @@ fn scheduling_errors_say_what_to_do() {
             assert!(err.message.contains("Sign in again"), "{}", err.message);
         }
     }
+}
+
+// Stateless `2026-07-28` callers over HTTP: proposal isolation, safe
+// `read_elsewhere` handling and in-agent confirmation (SPEC §10.1.4).
+
+/// The JSON-RPC message in a JSON or SSE body.
+fn message(body: &str) -> Value {
+    if let Ok(value) = serde_json::from_str(body) {
+        return value;
+    }
+    body.lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+        .find(|value| value.get("id").is_some())
+        .unwrap_or_else(|| panic!("no JSON-RPC response in {body}"))
+}
+
+const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CAPS: &str = "io.modelcontextprotocol/clientCapabilities";
+const META_INFO: &str = "io.modelcontextprotocol/clientInfo";
+
+/// A running HTTP server over the `acme` fixtures.
+struct Http {
+    env: Env,
+    calls: Calls,
+    control: Arc<crate::mcp::control::McpControl>,
+    url: String,
+    token: String,
+    http: reqwest::Client,
+}
+
+async fn http(auto: &[&str]) -> Http {
+    let (env, calls) = sending(auto, false);
+    let control = Arc::new(
+        crate::mcp::control::McpControl::with_audit(
+            env.state.clone(),
+            Arc::new(Kept::default()),
+            None,
+        )
+        .unwrap(),
+    );
+    let view = control
+        .update(config::load(&env.state.store).unwrap())
+        .await
+        .unwrap();
+    Http {
+        url: view.status.url.unwrap(),
+        token: control.token().await.unwrap(),
+        env,
+        calls,
+        control,
+        http: reqwest::Client::new(),
+    }
+}
+
+impl Http {
+    fn settings(&self, change: impl FnOnce(&mut McpSettings)) {
+        let mut settings = config::load(&self.env.state.store).unwrap();
+        change(&mut settings);
+        config::save(&self.env.state.store, &settings).unwrap();
+    }
+
+    /// One stateless `2026-07-28` request, optionally carrying `session`.
+    async fn stateless(
+        &self,
+        method: &str,
+        mut params: Value,
+        form: bool,
+        session: Option<&str>,
+    ) -> Value {
+        params["_meta"] = json!({
+            META_VERSION: "2026-07-28",
+            META_CAPS: if form { json!({ "elicitation": { "form": {} } }) } else { json!({}) },
+            META_INFO: { "name": "acme-stateless", "version": "1.0" },
+        });
+        let mut request = self
+            .http
+            .post(&self.url)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", method)
+            .header("mcp-name", params["name"].as_str().unwrap_or_default())
+            .bearer_auth(&self.token)
+            .json(&json!({ "jsonrpc": "2.0", "id": 9, "method": method, "params": params }));
+        if let Some(session) = session {
+            request = request.header("mcp-session-id", session);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(status, 200, "{body}");
+        message(&body)
+    }
+
+    async fn call(&self, tool: &str, arguments: Value) -> Value {
+        self.stateless(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+            false,
+            None,
+        )
+        .await["result"]
+            .clone()
+    }
+
+    async fn legacy_session(&self) -> String {
+        let response = self
+            .http
+            .post(&self.url)
+            .header("accept", "application/json, text/event-stream")
+            .bearer_auth(&self.token)
+            .json(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "acme-agent", "version": "1.0"}}
+            }))
+            .send()
+            .await
+            .unwrap();
+        let session = response.headers()["mcp-session-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        self.http
+            .post(&self.url)
+            .header("accept", "application/json, text/event-stream")
+            .bearer_auth(&self.token)
+            .header("mcp-session-id", &session)
+            .json(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .send()
+            .await
+            .unwrap();
+        session
+    }
+
+    async fn legacy_call(&self, session: &str, tool: &str, arguments: Value) -> Value {
+        let response = self
+            .http
+            .post(&self.url)
+            .header("accept", "application/json, text/event-stream")
+            .bearer_auth(&self.token)
+            .header("mcp-session-id", session)
+            .json(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments}}))
+            .send()
+            .await
+            .unwrap();
+        message(&response.text().await.unwrap())["result"].clone()
+    }
+
+    async fn stop(self) {
+        let mut off = config::load(&self.env.state.store).unwrap();
+        off.enabled = false;
+        self.control.update(off).await.unwrap();
+    }
+}
+
+fn structured(result: &Value) -> Value {
+    result["structuredContent"].clone()
+}
+
+fn hello(text: &str) -> Value {
+    json!({ "workspace": "acme", "channel_id": ACME_CHANNEL, "message": text })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stateless_callers_get_unguessable_proposal_ids_and_cannot_read_each_others() {
+    let h = http(&[]).await;
+    let a = structured(&h.call("slack_send_message", hello("From A")).await);
+    assert_eq!(a["status"], "pending", "{a}");
+    let id = a["proposal_id"]
+        .as_str()
+        .expect("proposal_id is a string")
+        .to_owned();
+    assert_eq!(id.len(), 32, "{id}");
+    assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+
+    // A reads its own proposal by its token.
+    let mine = h
+        .call("slack_get_proposal", json!({ "proposal_id": id }))
+        .await;
+    assert_eq!(structured(&mine)["status"], "pending", "{mine}");
+
+    // B guessing sequential ids, or a near miss, gets nothing.
+    for guess in ["1", "2", "0", &id[..31]] {
+        let out = h
+            .call("slack_get_proposal", json!({ "proposal_id": guess }))
+            .await;
+        assert_eq!(out["isError"], true, "{guess}: {out}");
+    }
+
+    // A session caller never sees a stateless proposal, even with the token.
+    let session = h.legacy_session().await;
+    let out = h
+        .legacy_call(&session, "slack_get_proposal", json!({ "proposal_id": id }))
+        .await;
+    assert_eq!(out["isError"], true, "{out}");
+
+    // The session's own proposal is invisible to stateless callers, even one
+    // that replays the session id.
+    let s = structured(
+        &h.legacy_call(&session, "slack_send_message", hello("From session"))
+            .await,
+    );
+    let sid = s["proposal_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        structured(
+            &h.legacy_call(
+                &session,
+                "slack_get_proposal",
+                json!({ "proposal_id": sid })
+            )
+            .await
+        )["status"],
+        "pending"
+    );
+    let replay = h
+        .stateless(
+            "tools/call",
+            json!({ "name": "slack_get_proposal", "arguments": { "proposal_id": sid } }),
+            false,
+            Some(&session),
+        )
+        .await;
+    assert_eq!(replay["result"]["isError"], true, "{replay}");
+    assert!(writes(&h.calls).is_empty());
+    h.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stateless_reads_never_reach_another_callers_read_state() {
+    let h = http(&[ACME_CHANNEL]).await;
+    let session = h.legacy_session().await;
+
+    // A stateless read of acme-labs must not hold the session's allowlisted send.
+    let read = h
+        .call("slack_read_channel", json!({ "channel_id": LABS_CHANNEL }))
+        .await;
+    assert_ne!(read["isError"], true, "{read}");
+    let sent = structured(
+        &h.legacy_call(&session, "slack_send_message", hello("Hi"))
+            .await,
+    );
+    assert_eq!(sent["status"], "sent", "{sent}");
+
+    // A stateless allowlisted send is held while another workspace is exposed,
+    // since its own earlier reads cannot be tied to it.
+    let held = structured(&h.call("slack_send_message", hello("Stateless")).await);
+    assert_eq!(held["status"], "pending", "{held}");
+    assert_eq!(held["held"]["reason"], "read_other_workspace", "{held}");
+
+    // A session read of acme-labs does not change that, and still holds its own send.
+    h.legacy_call(
+        &session,
+        "slack_read_channel",
+        json!({ "channel_id": LABS_CHANNEL }),
+    )
+    .await;
+    let held = structured(
+        &h.legacy_call(&session, "slack_send_message", hello("Again"))
+            .await,
+    );
+    assert_eq!(held["status"], "pending", "{held}");
+    assert_eq!(writes(&h.calls).len(), 1);
+
+    // With a single exposed workspace, no cross-workspace read is possible:
+    // the stateless allowlisted send goes out.
+    h.settings(|s| s.slack_workspaces = vec![ACME.to_owned()]);
+    let sent = structured(&h.call("slack_send_message", hello("Only acme")).await);
+    assert_eq!(sent["status"], "sent", "{sent}");
+    h.stop().await;
+}
+
+async fn retry(h: &Http, tool: &str, arguments: Value, state: &str, action: &str) -> Value {
+    h.stateless(
+        "tools/call",
+        json!({ "name": tool, "arguments": arguments,
+            "requestState": state,
+            "inputResponses": { "confirm": { "action": action } } }),
+        true,
+        None,
+    )
+    .await["result"]
+        .clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_2026_client_with_form_elicitation_confirms_a_held_send_in_the_agent() {
+    let h = http(&[]).await;
+    let ask = h
+        .stateless(
+            "tools/call",
+            json!({ "name": "slack_send_message", "arguments": hello("Ship it?") }),
+            true,
+            None,
+        )
+        .await["result"]
+        .clone();
+    assert_eq!(ask["resultType"], "input_required", "{ask}");
+    assert_eq!(
+        ask["inputRequests"]["confirm"]["method"], "elicitation/create",
+        "{ask}"
+    );
+    assert!(
+        ask["inputRequests"]["confirm"]["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Ship it?"),
+        "{ask}"
+    );
+    let state = ask["requestState"].as_str().unwrap().to_owned();
+    assert_eq!(state.len(), 32);
+    assert!(writes(&h.calls).is_empty());
+
+    // The same handle on another tool is refused and used up.
+    let wrong = retry(
+        &h,
+        "slack_add_reaction",
+        hello("Ship it?"),
+        &state,
+        "accept",
+    )
+    .await;
+    assert_eq!(wrong["isError"], true, "{wrong}");
+    let again = retry(
+        &h,
+        "slack_send_message",
+        hello("Ship it?"),
+        &state,
+        "accept",
+    )
+    .await;
+    assert_eq!(again["isError"], true, "{again}");
+    assert!(writes(&h.calls).is_empty());
+
+    // A fresh confirmation, accepted, sends once.
+    let ask = h
+        .stateless(
+            "tools/call",
+            json!({ "name": "slack_send_message", "arguments": hello("Ship it?") }),
+            true,
+            None,
+        )
+        .await["result"]
+        .clone();
+    let state = ask["requestState"].as_str().unwrap();
+    let done = retry(&h, "slack_send_message", hello("Ship it?"), state, "accept").await;
+    let out = structured(&done);
+    assert_eq!(out["status"], "sent", "{done}");
+    assert_eq!(out["decided_in"], "acme-stateless", "{done}");
+    assert_eq!(writes(&h.calls).len(), 1);
+
+    // Declined: never sent.
+    let ask = h
+        .stateless(
+            "tools/call",
+            json!({ "name": "slack_send_message", "arguments": hello("Ship it?") }),
+            true,
+            None,
+        )
+        .await["result"]
+        .clone();
+    let state = ask["requestState"].as_str().unwrap();
+    let done = retry(
+        &h,
+        "slack_send_message",
+        hello("Ship it?"),
+        state,
+        "decline",
+    )
+    .await;
+    assert_eq!(structured(&done)["status"], "rejected", "{done}");
+    assert_eq!(writes(&h.calls).len(), 1);
+    h.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_2026_client_without_elicitation_falls_back_to_app_approval() {
+    let h = http(&[]).await;
+    let out = h.call("slack_send_message", hello("Ship it?")).await;
+    assert!(
+        out.get("resultType").is_none_or(|t| t == "complete"),
+        "{out}"
+    );
+    let out = structured(&out);
+    assert_eq!(out["status"], "pending", "{out}");
+
+    // "Ask in the agent" off: even a client that can confirm waits in PR Nexus.
+    h.settings(|s| s.slack_elicit = false);
+    let out = h
+        .stateless(
+            "tools/call",
+            json!({ "name": "slack_send_message", "arguments": hello("Ship it?") }),
+            true,
+            None,
+        )
+        .await["result"]
+        .clone();
+    assert_ne!(out["resultType"], "input_required", "{out}");
+    assert_eq!(structured(&out)["status"], "pending", "{out}");
+    assert!(writes(&h.calls).is_empty());
+
+    // The user approves in PR Nexus.
+    let id = app_id(&h.env, &out["structuredContent"]["proposal_id"]);
+    h.control.decide(id, true).await.unwrap();
+    assert_eq!(writes(&h.calls).len(), 1);
+    h.stop().await;
 }
