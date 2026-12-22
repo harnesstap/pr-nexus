@@ -1,3 +1,0 @@
-kind: Changed
-body: "MCP agents get smaller Slack and pull request replies: slack_read_file returns 20,000 characters at a time with an offset and the total size, slack_search_public answers one compact line per match and also searches private channels with private: true when allowed (the old private search name still works but is no longer listed), slack_read_channel and slack_read_thread return chosen message fields and cut long messages, and list_prs returns short items unless verbose: true. The Slack untrusted-content note is now in the server instructions."
-time: 2026-12-20T03:40:00Z

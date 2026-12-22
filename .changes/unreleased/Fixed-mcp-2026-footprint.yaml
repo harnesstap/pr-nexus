@@ -1,3 +1,0 @@
-kind: Fixed
-body: "MCP agents on the stateless 2026-07-28 protocol get unguessable proposal ids and never share another caller's proposals or cross-workspace read state, and a held Slack write can be confirmed in the agent through input_required, falling back to approval in PR Nexus. slack_update_message and slack_delete_scheduled_message are marked destructive. The tools/list reply is about 16% smaller, with the same tool and parameter names."
-time: 2026-12-20T02:40:00Z
