@@ -72,3 +72,28 @@ test("arrow keys move, Escape closes and refocuses the trigger, an outside click
   fireEvent.mouseDown(document.body);
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 });
+
+test("the open menu is portaled to the body so the sidebar cannot clip it, above the trigger", () => {
+  const handlers = { onSwitch: vi.fn(), onAdd: vi.fn(), onSettings: vi.fn(), onAbout: vi.fn() };
+  const { container } = render(
+    <aside style={{ overflow: "hidden" }}>
+      <AccountMenu profiles={profiles} settingsActive={false} {...handlers} />
+    </aside>,
+  );
+  const trigger = screen.getByRole("button", { name: "Profile Work, account menu" });
+  trigger.getBoundingClientRect = () => ({ left: 8, top: 700, right: 200, bottom: 736, width: 192, height: 36, x: 8, y: 700, toJSON: () => ({}) });
+  fireEvent.click(trigger);
+  const menu = screen.getByRole("menu", { name: "Account" });
+  expect(container.contains(menu)).toBe(false);
+  expect(menu.parentElement).toBe(document.body);
+  expect(menu.className).toContain("fixed");
+  expect(menu.style.left).toBe("8px");
+  expect(menu.style.bottom).toBe(`${window.innerHeight - 700 + 8}px`);
+  const check = screen.getByRole("menuitemradio", { name: /Work/ }).querySelector("svg");
+  expect(check?.getAttribute("class")).toContain("shrink-0");
+  // A click inside the portaled menu does not close it; one outside does.
+  fireEvent.mouseDown(screen.getByRole("menuitem", { name: "Settings" }));
+  expect(screen.getByRole("menu", { name: "Account" })).toBeInTheDocument();
+  fireEvent.mouseDown(document.body);
+  expect(screen.queryByRole("menu", { name: "Account" })).not.toBeInTheDocument();
+});
