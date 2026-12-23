@@ -38,6 +38,7 @@ type SettingsApi = Pick<
   | "previewMappingImport"
   | "applyMappingImport"
   | "exportMapping"
+  | "saveMappingFile"
   | "appInfo"
   | "checkUpdate"
   | "slackWorkspaces"
@@ -365,6 +366,7 @@ export function fakeSettingsApi(overrides: Partial<SettingsApi> = {}): SettingsA
     previewMappingImport: () => Promise.resolve({ added: [], changed: [], unchanged: 0, user_shadowed: [] }),
     applyMappingImport: () => Promise.resolve({ rows: 0 }),
     exportMapping: () => Promise.resolve(""),
+    saveMappingFile: (_csv, fileName) => Promise.resolve(fileName),
     appInfo: () =>
       Promise.resolve({
         version: "0.1.0",

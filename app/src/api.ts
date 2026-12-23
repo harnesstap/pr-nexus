@@ -1482,6 +1482,12 @@ export interface Api {
   previewMappingImport(csv: string, workspace: string, mode: ImportMode): Promise<ImportPreview>;
   applyMappingImport(csv: string, workspace: string, mode: ImportMode): Promise<{ rows: number }>;
   exportMapping(mode: ExportMode): Promise<string>;
+  /**
+   * Saves an exported mapping CSV: the native save dialog in the desktop app
+   * (null when cancelled), a browser download in a plain browser. Resolves to
+   * where it was saved (a path, or the file name for a download).
+   */
+  saveMappingFile(csv: string, fileName: string): Promise<string | null>;
   appInfo(): Promise<AppInfo>;
   /** Latest GitHub release when it is newer than this build; null otherwise. */
   checkUpdate(): Promise<UpdateInfo | null>;
@@ -1667,6 +1673,18 @@ export const tauriApi: Api = {
   previewMappingImport: (csv, workspace, mode) => invoke("preview_mapping_import", { csv, workspace, mode }),
   applyMappingImport: (csv, workspace, mode) => invoke("apply_mapping_import", { csv, workspace, mode }),
   exportMapping: (mode) => invoke("export_mapping", { mode }),
+  saveMappingFile: async (csv, fileName) => {
+    if (!("__TAURI_INTERNALS__" in window)) {
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+      return fileName;
+    }
+    return invoke<string | null>("save_mapping_file", { csv, fileName });
+  },
   appInfo: () => invoke("app_info"),
   checkUpdate: () => invoke("check_update"),
   inAppUpdateCheck: () => invoke("in_app_update_check"),

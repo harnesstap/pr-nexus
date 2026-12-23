@@ -35,6 +35,8 @@ const EMPTY_ROW: MappingRow = {
   slack_channel_id: "",
 };
 
+const EXPORT_FILE_NAME = "pr-nexus-mappings.csv";
+
 const box = "rounded border border-slate-700 bg-slate-900 px-2 py-1";
 
 /** Settings → Mappings: table, inline edit, reset, CSV import with a dry run, export (§7.8, §8.2). */
@@ -137,6 +139,26 @@ export function MappingSettings({ api, skippedInSetup, onCountChange, workspaces
   }
 
   const visible = (entries ?? []).filter((entry) => matchesMapping(entry.row, query));
+  const [exporting, setExporting] = useState(false);
+
+  // Saves what applies (edits over imports), the same CSV the Export CSV panel
+  // writes, so the file imports back as is. The filter only narrows the table.
+  async function exportFile() {
+    setExporting(true);
+    setNotice(null);
+    try {
+      const text = await api.exportMapping("effective");
+      const saved = await api.saveMappingFile(text, EXPORT_FILE_NAME);
+      if (saved !== null) {
+        const rows = (entries ?? []).filter((entry) => !entry.disabled).length;
+        setNotice(`Exported ${rows} ${rows === 1 ? "mapping" : "mappings"} to ${saved}.`);
+      }
+    } catch (err) {
+      setNotice(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   return (
     <div id="settings-anchor-mappings" className="scroll-mt-6 space-y-8">
@@ -165,6 +187,17 @@ export function MappingSettings({ api, skippedInSetup, onCountChange, workspaces
           >
             Add mapping
           </button>
+          <Tooltip label="Save all mappings as a CSV you can import again. Your edits win over imported rows.">
+            <button
+              type="button"
+              aria-label="Export mappings"
+              className="rounded border border-slate-700 px-2 py-1 text-sm hover:bg-slate-800 disabled:opacity-50"
+              disabled={exporting || entries === null || entries.length === 0}
+              onClick={() => void exportFile()}
+            >
+              Export
+            </button>
+          </Tooltip>
         </div>
         <p className="mt-1 text-xs text-slate-500">
           A review request suggests the channel mapped to the requested GitHub team. Your edits win over imported rows;
@@ -615,6 +648,24 @@ function ExportPanel({ api }: { api: Api }) {
   const [mode, setMode] = useState<ExportMode>("effective");
   const [csv, setCsv] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function saveFile() {
+    setSaving(true);
+    setStatus(null);
+    try {
+      const text = await api.exportMapping(mode);
+      setCsv(text);
+      const saved = await api.saveMappingFile(text, EXPORT_FILE_NAME);
+      if (saved !== null) {
+        setStatus(`Saved ${saved}.`);
+      }
+    } catch (err) {
+      setStatus(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <section aria-labelledby="mapping-export" className="space-y-3">
@@ -642,6 +693,14 @@ function ExportPanel({ api }: { api: Api }) {
           }}
         >
           Export
+        </button>
+        <button
+          type="button"
+          className="rounded border border-slate-700 px-3 py-1.5 hover:bg-slate-800 disabled:opacity-50"
+          disabled={saving}
+          onClick={() => void saveFile()}
+        >
+          Save file…
         </button>
         {csv !== null && (
           <button
