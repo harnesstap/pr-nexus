@@ -721,3 +721,73 @@ test("GitHub and Slack share one draft", async () => {
   fireEvent.click(screen.getByRole("tab", { name: "GitHub" }));
   expect(screen.getByRole("switch", { name: "Include my personal repos" })).toBeChecked();
 });
+
+test("Mappings: Export next to Add mapping saves the effective CSV, filter or not", async () => {
+  const entries = [
+    entry({ slug: "web" }),
+    entry({ slug: "api", source: "user", has_imported: true }),
+    entry({ slug: "ops", source: "user", has_imported: false, disabled: true }),
+  ];
+  const csv = "github_org,github_team_slug,github_team_name,slack_channel_name,slack_channel_id,slack_workspace\nacme,api,api-reviews,,C0123456789,acme\n";
+  const modes: string[] = [];
+  const saved: [string, string][] = [];
+  let answer: string | null = "/home/ada/pr-nexus-mappings.csv";
+  const api = fakeSettingsApi({
+    listMappings: () => Promise.resolve(entries),
+    exportMapping: (mode) => {
+      modes.push(mode);
+      return Promise.resolve(csv);
+    },
+    saveMappingFile: (text, fileName) => {
+      saved.push([text, fileName]);
+      return Promise.resolve(answer);
+    },
+  }) as Api;
+  render(<Harness api={api} start="mappings" />);
+  const add = await screen.findByRole("button", { name: "Add mapping" });
+  const exportButton = screen.getByRole("button", { name: "Export mappings" });
+  expect(add.compareDocumentPosition(exportButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  // A filter narrows the table only; the export still holds every mapping.
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter mappings" }), { target: { value: "api" } });
+  fireEvent.click(exportButton);
+  expect(await screen.findByText("Exported 2 mappings to /home/ada/pr-nexus-mappings.csv.")).toBeInTheDocument();
+  expect(modes).toEqual(["effective"]);
+  expect(saved).toEqual([[csv, "pr-nexus-mappings.csv"]]);
+
+  // Cancelling the save dialog says nothing.
+  answer = null;
+  fireEvent.click(exportButton);
+  await waitFor(() => expect(saved).toHaveLength(2));
+  expect(screen.queryByText(/^Exported/)).not.toBeInTheDocument();
+});
+
+test("Mappings: Export is disabled while nothing is mapped", async () => {
+  render(<Harness api={fakeSettingsApi() as Api} start="mappings" />);
+  await screen.findByText("No team channels mapped yet.");
+  expect(screen.getByRole("button", { name: "Export mappings" })).toBeDisabled();
+});
+
+test("Mappings: Save file writes the rows chosen in Export CSV", async () => {
+  const modes: string[] = [];
+  const saved: string[] = [];
+  const api = fakeSettingsApi({
+    listMappings: () => Promise.resolve([entry({ slug: "web", source: "user" })]),
+    exportMapping: (mode) => {
+      modes.push(mode);
+      return Promise.resolve(`csv:${mode}`);
+    },
+    saveMappingFile: (text) => {
+      saved.push(text);
+      return Promise.resolve("/home/ada/mine.csv");
+    },
+  }) as Api;
+  render(<Harness api={api} start="mappings" />);
+  await screen.findByRole("table");
+  fireEvent.change(screen.getByRole("combobox", { name: "Rows" }), { target: { value: "user" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save file…" }));
+  expect(await screen.findByText("Saved /home/ada/mine.csv.")).toBeInTheDocument();
+  expect(modes).toEqual(["user"]);
+  expect(saved).toEqual(["csv:user"]);
+  expect(screen.getByRole("textbox", { name: "Exported CSV" })).toHaveValue("csv:user");
+});

@@ -1,0 +1,2 @@
+kind: Added
+body: "Settings, Mappings: an Export button next to Add mapping saves all mappings as a CSV file you can import again, and Export CSV can save its rows to a file too."

@@ -197,6 +197,7 @@ pub fn run() {
             commands::slack_manifest_url,
             commands::import_mapping,
             mapping_file::read_mapping_file,
+            mapping_file::save_mapping_file,
             commands::finish_onboarding,
             commands::sync_now,
             commands::set_sync_hint,
