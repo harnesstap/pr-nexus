@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import type { ProfileDto } from "../api";
 import { CheckIcon, GearIcon, PlusIcon } from "../icons";
 import { AttentionDot } from "./SetupBanners";
@@ -57,6 +58,29 @@ export function AccountMenu({ profiles, settingsActive, onSwitch, onAdd, onSetti
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const active = profiles.find((profile) => profile.active) ?? profiles[0];
+  const [anchor, setAnchor] = useState<{ left: number; bottom: number } | null>(null);
+
+  // The sidebar clips its content (overflow-hidden), so the menu is portaled to
+  // the body and placed above the trigger in viewport coordinates.
+  function place() {
+    const rect = trigger.current?.getBoundingClientRect();
+    if (rect) {
+      setAnchor({ left: rect.left, bottom: window.innerHeight - rect.top + 8 });
+    }
+  }
+
+  function show() {
+    place();
+    setOpen(true);
+  }
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -128,11 +152,11 @@ export function AccountMenu({ profiles, settingsActive, onSwitch, onAdd, onSetti
         aria-expanded={open}
         aria-label={`Profile ${active.name}, account menu${attention ? ", needs attention" : ""}`}
         className={`flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-800 ${settingsActive ? "bg-slate-800 text-white" : "text-slate-200"}`}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => (open ? setOpen(false) : show())}
         onKeyDown={(event) => {
           if (event.key === "ArrowUp" || event.key === "ArrowDown") {
             event.preventDefault();
-            setOpen(true);
+            show();
           }
         }}
       >
@@ -140,13 +164,15 @@ export function AccountMenu({ profiles, settingsActive, onSwitch, onAdd, onSetti
         <span className="min-w-0 flex-1 truncate">{active.name}</span>
         {attention && <AttentionDot />}
       </button>
-      {open && (
+      {open &&
+        createPortal(
         <div
           ref={menu}
           role="menu"
           aria-label="Account"
           onKeyDown={onMenuKey}
-          className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl"
+          style={{ left: anchor?.left ?? 0, bottom: anchor?.bottom ?? 0, visibility: anchor ? undefined : "hidden" }}
+          className="fixed z-40 w-64 max-w-[calc(100vw-1rem)] rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl"
         >
           <p className="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-slate-500">Profiles</p>
           {profiles.map((profile) => (
@@ -164,7 +190,7 @@ export function AccountMenu({ profiles, settingsActive, onSwitch, onAdd, onSetti
                 <span className="block truncate">{profile.name}</span>
                 {profile.githubLogin && <span className="block truncate text-xs text-slate-500">@{profile.githubLogin}</span>}
               </span>
-              {profile.active && <CheckIcon aria-hidden="true" className="text-indigo-300" />}
+              {profile.active && <CheckIcon aria-hidden="true" className="shrink-0 text-indigo-300" />}
             </button>
           ))}
           <button type="button" role="menuitem" tabIndex={-1} className={ITEM} onClick={() => pick(onAdd)}>
@@ -185,7 +211,8 @@ export function AccountMenu({ profiles, settingsActive, onSwitch, onAdd, onSetti
             <span className="h-5 w-5" aria-hidden="true" />
             About &amp; what's new
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
