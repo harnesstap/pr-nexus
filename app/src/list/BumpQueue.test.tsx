@@ -106,3 +106,38 @@ test("a note is part of the preview request and is not sent by typing it", async
   expect(await screen.findByLabelText("Message preview")).toHaveTextContent("Start with the login flow");
   expect(sendBulk).not.toHaveBeenCalled();
 });
+
+test("draws the stored preview at once, then confirms stale owners and names live", async () => {
+  const calls: BulkRequest[] = [];
+  const stored = { ...shown, owners_pending: true };
+  const live = preview("C0ACME0001", "team-reviews", "Please take another look\n• `Migrate login` (live)");
+  let release: (value: BulkPreview) => void = () => undefined;
+  const { api } = harness((request) => {
+    calls.push(request);
+    if (request.cached_names === false) {
+      return new Promise<BulkPreview>((resolve) => {
+        release = resolve;
+      });
+    }
+    return Promise.resolve(stored);
+  });
+  render(<BumpQueue api={api} onOpen={() => undefined} />);
+  // The stored plan is on screen while the live pass is still running.
+  expect(await screen.findByRole("region", { name: "#team-reviews" })).toBeInTheDocument();
+  await waitFor(() => expect(calls.map((request) => request.cached_names)).toEqual([true, false]));
+  expect(screen.getByLabelText("Message preview")).not.toHaveTextContent("(live)");
+  release(live);
+  await waitFor(() => expect(screen.getByLabelText("Message preview")).toHaveTextContent("(live)"));
+});
+
+test("a preview from fresh caches is not planned again", async () => {
+  const calls: BulkRequest[] = [];
+  const { api } = harness((request) => {
+    calls.push(request);
+    return Promise.resolve(shown);
+  });
+  render(<BumpQueue api={api} onOpen={() => undefined} />);
+  expect(await screen.findByRole("region", { name: "#team-reviews" })).toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  expect(calls).toHaveLength(1);
+});

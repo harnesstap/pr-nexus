@@ -194,6 +194,10 @@ pub struct BulkPreview {
     /// Some card names a channel whose Slack name isn't known yet (only
     /// with `cached_names`): preview again without it before sending.
     pub names_pending: bool,
+    /// Some owners came from the stored ownership cache, not GitHub (only
+    /// with `cached_names`): preview again without it to confirm them.
+    #[serde(default)]
+    pub owners_pending: bool,
 }
 
 #[derive(Serialize)]
@@ -249,6 +253,7 @@ pub fn send_with_vcs(
         inputs,
         skipped,
         options,
+        ..
     } = plan_inputs(state, chats, vcs, request, Fresh::Always)?;
     let mut fingerprints = fingerprints.to_vec();
     let mut refused = Vec::new();
@@ -576,8 +581,11 @@ pub fn preview_with(
     request: &BulkRequest,
 ) -> Result<BulkPreview, AppError> {
     let started = std::time::Instant::now();
-    let (plan, prs, moved, groups) = plan_request(state, chats, vcs, request, Fresh::Cached)?;
-    let preview = preview_dto(state, &plan, &prs, &moved, request, groups)?;
+    let planning = plan_inputs(state, chats, vcs, request, Fresh::Cached)?;
+    let stored = planning.stored_owners;
+    let (plan, prs, moved, groups) = planning.parts;
+    let mut preview = preview_dto(state, &plan, &prs, &moved, request, groups)?;
+    preview.owners_pending = request.cached_names && stored;
     tracing::debug!(
         prs = request.pr_ids.len(),
         cards = preview.cards.len(),
@@ -673,14 +681,39 @@ fn owners_of(detail: &crate::commands::PrDetail) -> Owners {
     (blocked, teams, detail.owner_groups.clone())
 }
 
+/// Owners from what is stored, without GitHub: the ownership cache when it
+/// still matches the pull request, else the list readiness from the synced
+/// fields and the reviewer teams already requested on it (what the review
+/// dialog falls back to). The live pass that follows corrects either.
+fn stored_owners(state: &AppState, pr: &PullRequest, flag: bool) -> Result<Owners, AppError> {
+    if let Some(report) = ownership::report_from_cache(&state.store, pr, flag, Utc::now())? {
+        return Ok(owners_of(&crate::commands::detail_dto(pr.id, report)));
+    }
+    let readiness = ownership::cached_readiness(&state.store, pr, flag)?;
+    Ok((
+        blocked_reasons(readiness),
+        crate::services::prs::requested_team_names(pr),
+        Vec::new(),
+    ))
+}
+
 /// Owners for each of `prs`, in order: fresh cache entries as they are,
 /// the rest resolved through one shared client, [`OWNER_LOOKUPS`] at a time.
+/// Where a preview's owners came from.
+struct Resolved {
+    owners: Vec<Result<Owners, AppError>>,
+    /// Some came from the stored ownership cache instead of GitHub: a live
+    /// preview may still change them.
+    stored: bool,
+}
+
 fn resolve_owners(
     state: &AppState,
     vcs: &dyn VcsSource,
     prs: &[PullRequest],
     fresh: Fresh,
-) -> Result<Vec<Result<Owners, AppError>>, AppError> {
+    stored_ok: bool,
+) -> Result<Resolved, AppError> {
     let flag = settings::blocked_review_required_is_ready(&state.store)?;
     let cached = |pr: &PullRequest| -> Option<Owners> {
         if fresh == Fresh::Always {
@@ -703,6 +736,19 @@ fn resolve_owners(
     };
     let mut out: Vec<Option<Result<Owners, AppError>>> =
         prs.iter().map(|pr| cached(pr).map(Ok)).collect();
+    // The quick first pass (`cached_names`) never waits on GitHub: a PR
+    // outside the session cache uses the ownership the last resolve stored
+    // for its head and base, and is resolved live in the background.
+    let mut stored = false;
+    if stored_ok && fresh == Fresh::Cached {
+        for (pr, slot) in prs.iter().zip(&mut out) {
+            if slot.is_some() {
+                continue;
+            }
+            *slot = Some(Ok(stored_owners(state, pr, flag)?));
+            stored = true;
+        }
+    }
     let missing: Vec<&PullRequest> = prs
         .iter()
         .zip(&out)
@@ -734,10 +780,13 @@ fn resolve_owners(
             *slot = resolved.next();
         }
     }
-    Ok(out
-        .into_iter()
-        .map(|slot| slot.expect("every PR has owners or an error"))
-        .collect())
+    Ok(Resolved {
+        owners: out
+            .into_iter()
+            .map(|slot| slot.expect("every PR has owners or an error"))
+            .collect(),
+        stored,
+    })
 }
 
 /// A PR whose active request lives in a channel its teams are no longer
@@ -761,6 +810,8 @@ struct Planning {
     inputs: Vec<BatchInput>,
     skipped: Vec<Skip>,
     options: BatchOptions,
+    /// Owners came from the stored ownership cache (see [`resolve_owners`]).
+    stored_owners: bool,
 }
 
 fn plan_request(
@@ -823,7 +874,9 @@ fn plan_inputs(
             .cloned()
             .collect()
     };
-    let mut owners = resolve_owners(state, vcs, &to_resolve, fresh)?.into_iter();
+    let resolved = resolve_owners(state, vcs, &to_resolve, fresh, request.cached_names)?;
+    let stored_owners = resolved.stored;
+    let mut owners = resolved.owners.into_iter();
 
     struct Planned {
         pr: PullRequest,
@@ -1031,6 +1084,7 @@ fn plan_inputs(
         inputs,
         skipped,
         options,
+        stored_owners,
     })
 }
 
@@ -1653,6 +1707,7 @@ fn preview_dto(
     Ok(BulkPreview {
         cards,
         names_pending,
+        owners_pending: false,
         pr_warnings,
         groups,
         skipped: plan
