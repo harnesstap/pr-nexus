@@ -2634,3 +2634,98 @@ fn a_re_review_dm_refuses_channels_strangers_and_unknown_workspaces() {
     assert_eq!(err.kind, "validation");
     assert!(slack.posts.lock().unwrap().is_empty(), "nothing was sent");
 }
+
+/// Opening Bumps due asks for `cached_names`. With the session cache cold,
+/// that first pass still asks GitHub nothing when the ownership stored for
+/// the same head and base is enough: it draws the same cards as the live
+/// plan and says the owners may still be confirmed live.
+#[test]
+fn cached_preview_reads_stored_owners_without_probing_github() {
+    let fx = fixture("preview-stored-owners");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let (pr, team) = pr_with_team(state);
+    map_team(state, &team, "C0ACME0002", "reviews");
+    cold_caches(state);
+
+    let quick: BulkRequest =
+        serde_json::from_value(serde_json::json!({ "pr_ids": [pr], "cached_names": true }))
+            .unwrap();
+    let stored = bulk::preview_with(state, &slack, &github, &quick).unwrap();
+    assert_eq!(probes(&github), 0, "stored owners, no GitHub probe");
+    assert!(stored.owners_pending);
+    assert_eq!(stored.cards.len(), 1);
+
+    cold_caches(state);
+    let live: BulkRequest = serde_json::from_value(serde_json::json!({ "pr_ids": [pr] })).unwrap();
+    let resolved = bulk::preview_with(state, &slack, &github, &live).unwrap();
+    assert_eq!(
+        probes(&github),
+        1,
+        "a preview without cached_names resolves live"
+    );
+    assert!(!resolved.owners_pending);
+    // Only the channel name may differ: the live pass reads it from Slack.
+    let without_names = |cards: &[bulk::BulkCard]| {
+        cards
+            .iter()
+            .map(|card| {
+                let mut card = card.clone();
+                card.target.channel_name = String::new();
+                card
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        without_names(&stored.cards),
+        without_names(&resolved.cards),
+        "same plan as live owners"
+    );
+    assert_eq!(stored.skipped, resolved.skipped);
+    assert_eq!(stored.pr_warnings, resolved.pr_warnings);
+
+    // The live pass filled the session cache: the next quick pass is the
+    // session's, and nothing is left to confirm.
+    let again = bulk::preview_with(state, &slack, &github, &quick).unwrap();
+    assert_eq!(probes(&github), 1);
+    assert!(!again.owners_pending);
+}
+
+/// Without any stored ownership either, the quick pass still asks GitHub
+/// nothing: it plans from the synced readiness and the requested teams, and
+/// flags the owners for the live pass.
+#[test]
+fn cached_preview_without_stored_ownership_still_skips_github() {
+    let fx = fixture("preview-no-ownership");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let (pr, team) = pr_with_team(state);
+    map_team(state, &team, "C0ACME0002", "reviews");
+    cold_caches(state);
+    // A stored row without a usable probe is no stored ownership.
+    let id = pr_nexus_core::domain::PrId(pr);
+    let mut entry = state
+        .store
+        .get_ownership_cache(id)
+        .unwrap()
+        .expect("the detail panel stored the ownership");
+    entry.decision_json = "{}".into();
+    state.store.upsert_ownership_cache(entry).unwrap();
+
+    let quick: BulkRequest =
+        serde_json::from_value(serde_json::json!({ "pr_ids": [pr], "cached_names": true }))
+            .unwrap();
+    let stored = bulk::preview_with(state, &slack, &github, &quick).unwrap();
+    assert_eq!(probes(&github), 0, "no GitHub probe on the quick pass");
+    assert!(stored.owners_pending);
+
+    let live: BulkRequest = serde_json::from_value(serde_json::json!({ "pr_ids": [pr] })).unwrap();
+    let resolved = bulk::preview_with(state, &slack, &github, &live).unwrap();
+    assert_eq!(probes(&github), 1);
+    assert!(!resolved.owners_pending);
+    assert_eq!(resolved.cards.len(), 1);
+}

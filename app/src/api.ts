@@ -561,7 +561,10 @@ export interface BulkPreview {
   groups?: BulkGroup[];
   /** With `cached_names`: a channel name may still change; preview again live before sending. */
   names_pending?: boolean;
+  /** With `cached_names`: some owners came from the stored ownership cache; preview again live to confirm them. */
+  owners_pending?: boolean;
 }
+
 
 export interface BulkOutcome {
   pr: BulkPr;

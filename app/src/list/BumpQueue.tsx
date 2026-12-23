@@ -109,13 +109,30 @@ export function BumpQueue({ api, onOpen, onNotice, onChanged }: Props) {
       return;
     }
     let cancel = false;
+    const body = requestBody(scopeIds, notes);
+    // Typing a note replans after a pause; opening the view or changing the selection does not wait.
+    const typing = (body.notes ?? []).length > 0;
     const timer = window.setTimeout(() => {
-      void api.bulkPreview({ ...requestBody(scopeIds, notes), cached_names: true }).then(
+      void api.bulkPreview({ ...body, cached_names: true }).then(
         (next) => {
-          if (!cancel) {
-            setShownPlan({ key: requestKey, body: next });
-            setPlanError(null);
+          if (cancel) {
+            return;
           }
+          setShownPlan({ key: requestKey, body: next });
+          setPlanError(null);
+          if (!next.names_pending && !next.owners_pending) {
+            return;
+          }
+          // Stored channel names or owners may be stale: confirm them live
+          // without holding the first paint. Send plans live again anyway.
+          void api.bulkPreview({ ...body, cached_names: false }).then(
+            (live) => {
+              if (!cancel) {
+                setShownPlan({ key: requestKey, body: live });
+              }
+            },
+            () => undefined,
+          );
         },
         (err: unknown) => {
           if (!cancel) {
@@ -123,7 +140,7 @@ export function BumpQueue({ api, onOpen, onNotice, onChanged }: Props) {
           }
         },
       );
-    }, 250);
+    }, typing ? 250 : 0);
     return () => {
       cancel = true;
       window.clearTimeout(timer);
