@@ -24,6 +24,7 @@ const VERB: Record<string, string> = {
   slack_remove_reaction: "Remove reaction",
   request_reviews: "Request review",
   slack_create_canvas: "Create canvas",
+  slack_update_canvas: "Update canvas",
   slack_update_message: "Edit",
 };
 
@@ -62,6 +63,19 @@ function why(p: SlackProposal): string | null {
 
 function body(p: SlackProposal): string {
   const args = p.arguments;
+  if (p.tool === "slack_update_canvas") {
+    const lines = [`Canvas ${String(args.canvas_id)}: ${String(args.operation).replaceAll("_", " ")}`];
+    if (typeof args.section_id === "string") {
+      lines.push(`Section ${args.section_id}`);
+    }
+    if (typeof args.title === "string") {
+      lines.push(`New title: ${args.title}`);
+    }
+    if (typeof args.content === "string") {
+      lines.push(args.content);
+    }
+    return lines.join("\n");
+  }
   if (typeof args.message === "string") {
     return args.message;
   }

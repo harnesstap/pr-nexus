@@ -48,6 +48,20 @@ pub fn outcome(answer: Answer) -> Outcome {
     }
 }
 
+/// What a canvas edit does, in words.
+fn operation_words(operation: &str) -> &str {
+    match operation {
+        "insert_after" => "insert after a section",
+        "insert_before" => "insert before a section",
+        "insert_at_start" => "insert at the start",
+        "insert_at_end" => "insert at the end",
+        "replace" => "replace (one section, or the whole canvas without a section)",
+        "delete" => "delete a section",
+        "rename" => "rename the canvas",
+        other => other,
+    }
+}
+
 /// What the confirmation says: action, workspace, channel (when the write
 /// has one) and the exact content.
 pub fn message(
@@ -65,6 +79,7 @@ pub fn message(
         "slack_remove_reaction" => "Remove this Slack reaction",
         "request_reviews" => "Send this Slack review request",
         "slack_create_canvas" => "Create this Slack canvas",
+        "slack_update_canvas" => "Update this Slack canvas",
         "slack_update_message" => "Edit this Slack message",
         other => other,
     };
@@ -97,6 +112,18 @@ pub fn message(
     }
     if let Some(id) = text("scheduled_message_id") {
         out.push_str(&format!("\nScheduled message ID: {id}"));
+    }
+    if tool == "slack_update_canvas" {
+        if let Some(canvas) = text("canvas_id") {
+            let qualifier = workspace["qualifier"].as_str().unwrap_or_default();
+            out.push_str(&format!("\nCanvas: {qualifier}/{canvas}"));
+        }
+        if let Some(operation) = text("operation") {
+            out.push_str(&format!("\nOperation: {}", operation_words(operation)));
+        }
+        if let Some(section) = text("section_id") {
+            out.push_str(&format!("\nSection: {section}"));
+        }
     }
     if let Some(title) = text("title") {
         out.push_str(&format!("\nTitle: {title}"));

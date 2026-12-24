@@ -137,6 +137,8 @@ pub fn reply(domain: &str, tool: &str, arguments: &JsonObject) -> Result<String,
             "ts": arguments.get("message_ts").and_then(|t| t.as_str()).unwrap_or_default(),
             "text": arguments.get("text").and_then(|t| t.as_str()).unwrap_or_default(),
         }),
+        // Answered by `canvases.edit` in the app; same shape here.
+        "slack_update_canvas" => json!({ "ok": true }),
         "slack_create_canvas" => json!({
             "result": format!("Canvas created: {t}\nCanvas ID: F0{u}0009\nLink: https://{d}.slack.com/docs/T0{u}01/F0{u}0009\n", t = arguments.get("title").and_then(|t| t.as_str()).unwrap_or_default(), u = up(d)),
         }),

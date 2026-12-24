@@ -84,6 +84,7 @@ The MCP server is off by default. To turn it on, open **Settings → MCP server*
 - read Slack in the workspaces you expose, including screenshots and other pictures shared there;
 - send Slack messages, including review requests for several PRs at once (`request_reviews`);
 - create Slack canvases (`slack_create_canvas`), for example a list of PRs waiting for review. It needs the `canvases:write` scope, so sign in to the workspace again after updating.
+- update an existing Slack canvas (`slack_update_canvas`): insert, replace or delete content, or rename it. PR Nexus calls Slack's `canvases.edit` directly with the same sign-in, using the `canvases:write` scope.
 - edit a Slack message you posted (`slack_update_message`). Slack's MCP server can't edit messages, so PR Nexus calls Slack's `chat.update` directly with the same sign-in.
 - take back an emoji reaction you added (`slack_remove_reaction`). Slack's MCP server can only add reactions, so PR Nexus calls Slack's `reactions.remove` directly with the same sign-in; no new scope.
 - save a Slack draft (`slack_send_message_draft`). Slack keeps one draft per channel and offers no way to delete one, so when the channel already has a draft the agent is told to ask you to delete or send it from Drafts & Sent in Slack.

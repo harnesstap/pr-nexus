@@ -3299,3 +3299,386 @@ async fn the_old_private_search_name_is_callable_but_not_listed() {
     assert_ne!(public["isError"], true, "{public}");
     h.stop().await;
 }
+
+// Editing a canvas (SPEC §10.1.3): `canvases.edit` behind the same
+// proposals as creating one.
+
+fn canvas_update(operation: &str) -> Value {
+    let mut args = json!({
+        "workspace": "acme",
+        "canvas_id": "T0ACME0001/F0ACME0002",
+        "operation": operation,
+    });
+    match operation {
+        "insert_after" | "insert_before" => {
+            args["section_id"] = json!("temp:C:abc123");
+            args["content"] = json!("## Next week");
+        }
+        "insert_at_start" | "insert_at_end" => args["content"] = json!("## Next week"),
+        "replace" => args["content"] = json!("# Review rota\n\n## Next week"),
+        "delete" => args["section_id"] = json!("temp:C:abc123"),
+        "rename" => args["title"] = json!("Review rota 2027"),
+        _ => {}
+    }
+    args
+}
+
+#[test]
+fn a_canvas_edit_waits_with_the_allowlist_then_goes_to_canvases_edit_once() {
+    let (env, calls) = sending(&[ACME_CHANNEL], false);
+    let out = call(&env, "slack_update_canvas", canvas_update("insert_after")).unwrap();
+    assert_eq!(out["status"], "pending", "{out}");
+    assert_eq!(out["held"]["reason"], "no_channel");
+    assert!(out["channel_id"].is_null());
+    assert!(writes(&calls).is_empty(), "nothing reaches Slack first");
+
+    let id = app_id(&env, &out["proposal_id"]);
+    let listed = super::sends::list(&env.state);
+    assert_eq!(
+        listed[0].arguments["canvas_id"], "F0ACME0002",
+        "bare canvas ID"
+    );
+    let sent = super::sends::decide(&env.state, id, true).unwrap();
+    assert_eq!(sent.status, super::sends::Status::Sent, "{:?}", sent.error);
+    let made = writes(&calls);
+    assert_eq!(made.len(), 1);
+    let (domain, tool, args) = &made[0];
+    assert_eq!(
+        (domain.as_str(), tool.as_str()),
+        ("acme", "slack_update_canvas")
+    );
+    assert_eq!(args["operation"], "insert_after");
+    assert_eq!(args["section_id"], "temp:C:abc123");
+    assert_eq!(args["content"], "## Next week");
+    assert!(sent.result.is_some() && sent.error.is_none());
+    assert_eq!(
+        sent.link.as_deref(),
+        Some("https://acme.slack.com/docs/T0ACME0001/F0ACME0002")
+    );
+    assert_eq!(
+        super::sends::decide(&env.state, id, true).unwrap_err().kind,
+        "conflict"
+    );
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn a_canvas_edit_follows_the_other_send_modes() {
+    let (env, calls) = sending(&[], false);
+    with_mode(&env, SlackSendMode::ApproveAll);
+    let held = call(&env, "slack_update_canvas", canvas_update("rename")).unwrap();
+    assert_eq!(held["held"]["reason"], "approve_all");
+
+    with_mode(&env, SlackSendMode::Allowlist);
+    let crossed = as_session("s1", || {
+        call(
+            &env,
+            "slack_read_channel",
+            json!({ "channel_id": LABS_CHANNEL }),
+        )
+        .unwrap();
+        call(&env, "slack_update_canvas", canvas_update("delete")).unwrap()
+    });
+    assert_eq!(crossed["held"]["reason"], "read_other_workspace");
+    assert!(writes(&calls).is_empty());
+
+    with_mode(&env, SlackSendMode::Automatic);
+    let out = call(&env, "slack_update_canvas", canvas_update("replace")).unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    assert_eq!(out["auto_sent"], true);
+    assert_eq!(
+        out["link"],
+        "https://acme.slack.com/docs/T0ACME0001/F0ACME0002"
+    );
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn every_canvas_operation_keeps_only_its_own_fields() {
+    let (env, calls) = sending(&[], false);
+    with_mode(&env, SlackSendMode::Automatic);
+    for operation in [
+        "insert_after",
+        "insert_before",
+        "insert_at_start",
+        "insert_at_end",
+        "replace",
+        "delete",
+        "rename",
+    ] {
+        let mut args = canvas_update(operation);
+        args["canvas_id"] = json!("F0ACME0002");
+        let out = call(&env, "slack_update_canvas", args).unwrap();
+        assert_eq!(out["status"], "sent", "{operation}: {out}");
+    }
+    let mut section = canvas_update("replace");
+    section["section_id"] = json!("temp:C:abc123");
+    call(&env, "slack_update_canvas", section).unwrap();
+    let mut upper = canvas_update("rename");
+    upper["operation"] = json!(" Rename ");
+    call(&env, "slack_update_canvas", upper).unwrap();
+
+    let made = writes(&calls);
+    assert_eq!(made.len(), 9);
+    let keys = |i: usize| -> Vec<String> {
+        let mut keys: Vec<String> = made[i].2.keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(0), ["canvas_id", "content", "operation", "section_id"]);
+    assert_eq!(keys(2), ["canvas_id", "content", "operation"]);
+    assert_eq!(keys(4), ["canvas_id", "content", "operation"]);
+    assert_eq!(keys(5), ["canvas_id", "operation", "section_id"]);
+    assert_eq!(keys(6), ["canvas_id", "operation", "title"]);
+    assert_eq!(made[6].2["title"], "Review rota 2027");
+    assert_eq!(keys(7), ["canvas_id", "content", "operation", "section_id"]);
+    assert_eq!(made[8].2["operation"], "rename");
+    assert!(
+        made.iter()
+            .all(|(_, _, args)| args["canvas_id"] == "F0ACME0002")
+    );
+}
+
+#[test]
+fn a_canvas_edit_checks_its_workspace_canvas_and_operation_fields() {
+    let (env, calls) = sending(&[], false);
+    with_mode(&env, SlackSendMode::Automatic);
+    let bad: Vec<(&str, Value)> = vec![
+        ("workspace", json!("all")),
+        ("workspace", json!("")),
+        ("workspace", json!("nowhere")),
+        ("canvas_id", json!("not an id")),
+        ("canvas_id", json!("T0ACME0001/C0ACME0001")),
+        ("canvas_id", json!("E0ACMELAB1/F0ACMELAB0002")),
+        ("operation", json!("append")),
+        ("changes", json!([])),
+    ];
+    for (field, value) in bad {
+        let mut args = canvas_update("insert_after");
+        args[field] = value;
+        let err = call(&env, "slack_update_canvas", args).unwrap_err();
+        assert_eq!(err.kind, "validation", "{field}: {}", err.message);
+    }
+    // Each operation takes only its fields.
+    let cases: Vec<(&str, &str, Option<Value>)> = vec![
+        ("insert_after", "section_id", None),
+        ("insert_before", "content", Some(json!("  "))),
+        (
+            "insert_at_start",
+            "section_id",
+            Some(json!("temp:C:abc123")),
+        ),
+        ("insert_at_end", "content", None),
+        ("replace", "content", None),
+        ("delete", "content", Some(json!("x"))),
+        ("delete", "section_id", None),
+        ("rename", "title", Some(json!(" "))),
+        ("rename", "content", Some(json!("x"))),
+        ("rename", "section_id", Some(json!("temp:C:abc123"))),
+        ("insert_at_end", "title", Some(json!("Nope"))),
+        ("delete", "section_id", Some(json!("bad id!"))),
+    ];
+    for (operation, field, value) in cases {
+        let mut args = canvas_update(operation);
+        match value {
+            Some(value) => args[field] = value,
+            None => {
+                args.as_object_mut().unwrap().remove(field);
+            }
+        }
+        let err = call(&env, "slack_update_canvas", args).unwrap_err();
+        assert_eq!(
+            err.kind, "validation",
+            "{operation} {field}: {}",
+            err.message
+        );
+    }
+    let mut long = canvas_update("insert_at_end");
+    long["content"] = json!("x".repeat(1024 * 1024 + 1));
+    let err = call(&env, "slack_update_canvas", long).unwrap_err();
+    assert!(err.message.contains("1 MiB"), "{}", err.message);
+    assert!(writes(&calls).is_empty());
+
+    // The Grid workspace's own team ID qualifies its canvases too.
+    let mut labs = canvas_update("rename");
+    labs["workspace"] = json!("acme-labs");
+    labs["canvas_id"] = json!("T0ACMELAB1/F0ACMELAB0002");
+    let out = call(&env, "slack_update_canvas", labs).unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    assert_eq!(writes(&calls)[0].0, "acme-labs");
+    assert_eq!(
+        out["link"],
+        "https://acme-labs.slack.com/docs/T0ACMELAB1/F0ACMELAB0002"
+    );
+}
+
+/// Fixtures, but `canvases.edit` answers with `error`.
+struct CanvasEditRefused(fn() -> ProviderError);
+
+impl Upstream for CanvasEditRefused {
+    fn caller(&self, state: &AppState, ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        Fixtures.caller(state, ws)
+    }
+    fn enterprise(&self, state: &AppState, account: &Account) -> Option<String> {
+        Fixtures.enterprise(state, account)
+    }
+    fn granted_scopes(&self, _state: &AppState, _account: &Account) -> Option<Vec<String>> {
+        None
+    }
+    fn web_api(&self, _state: &AppState, _ws: &Exposed) -> Result<Arc<dyn ToolCaller>, AppError> {
+        Ok(Arc::new(EditRefusedCaller(self.0)))
+    }
+}
+
+#[test]
+fn canvas_edit_errors_say_what_to_do() {
+    use pr_nexus_providers::slack_mcp::canvases_edit::map_error;
+    type Case = (fn() -> ProviderError, &'static str, &'static str);
+    let cases: [Case; 6] = [
+        (
+            || map_error("missing_scope", None),
+            "forbidden",
+            "`canvases:write`",
+        ),
+        (
+            || map_error("canvas_not_found", None),
+            "api",
+            "may have been deleted",
+        ),
+        (
+            || map_error("canvas_editing_failed", None),
+            "api",
+            "section ID",
+        ),
+        (|| map_error("cant_edit_canvas", None), "api", "permission"),
+        (
+            || map_error("free_team_not_allowed", None),
+            "api",
+            "free plan",
+        ),
+        (
+            || map_error("ratelimited", Some(9)),
+            "rate_limited",
+            "Slack rate limit",
+        ),
+    ];
+    for (error, kind, words) in cases {
+        let env = env(&[ACME, GRID_TEAM], Arc::new(CanvasEditRefused(error)));
+        let mut settings = config::load(&env.state.store).unwrap();
+        settings.slack_sends = true;
+        settings.slack_send_mode = SlackSendMode::Automatic;
+        config::save(&env.state.store, &settings).unwrap();
+        let err = call(&env, "slack_update_canvas", canvas_update("delete")).unwrap_err();
+        assert_eq!(err.kind, kind, "{}", err.message);
+        assert!(err.message.contains(words), "{kind}: {}", err.message);
+        if kind == "forbidden" {
+            assert!(err.message.contains("Sign in again"), "{}", err.message);
+        }
+        let listed = super::sends::list(&env.state);
+        assert_eq!(listed[0].status, super::sends::Status::Failed);
+        assert!(listed[0].link.is_none());
+    }
+}
+
+#[test]
+fn a_canvas_edit_is_confirmed_in_the_agent_with_its_operation() {
+    let (env, calls) = sending(&[], false);
+    let ask = asking(Answer::Accept);
+    let out = super::session::with(
+        Caller {
+            session: Some("s1".into()),
+            client: Some("acme-agent".into()),
+            ask: Some(ask.clone() as Arc<dyn Ask>),
+        },
+        || call(&env, "slack_update_canvas", canvas_update("insert_after")),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "sent", "{out}");
+    assert_eq!(out["decided_in"], "acme-agent");
+    {
+        let shown = ask.shown.lock().unwrap();
+        assert!(
+            shown[0].starts_with("Update this Slack canvas as you?"),
+            "{}",
+            shown[0]
+        );
+        assert!(
+            shown[0].contains("Canvas: T0ACME0001/F0ACME0002"),
+            "{}",
+            shown[0]
+        );
+        assert!(shown[0].contains("Operation: insert after a section"));
+        assert!(shown[0].contains("Section: temp:C:abc123"));
+        assert!(shown[0].contains("Content:\n## Next week"));
+        assert!(!shown[0].contains("Channel:"));
+    }
+    assert_eq!(writes(&calls).len(), 1);
+
+    let ask = asking(Answer::Decline);
+    let out = super::session::with(
+        Caller {
+            session: Some("s1".into()),
+            client: Some("acme-agent".into()),
+            ask: Some(ask.clone() as Arc<dyn Ask>),
+        },
+        || call(&env, "slack_update_canvas", canvas_update("rename")),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "rejected", "{out}");
+    let shown = ask.shown.lock().unwrap();
+    assert!(shown[0].contains("Operation: rename the canvas"));
+    assert!(shown[0].contains("Title: Review rota 2027"));
+    assert_eq!(writes(&calls).len(), 1);
+}
+
+#[test]
+fn updating_canvases_defaults_on_and_is_destructive() {
+    use crate::mcp::Capability;
+    let saved = config::McpSettings::default();
+    assert!(saved.tool_selected(Capability::SlackSends, "slack_update_canvas"));
+    let off = config::McpSettings {
+        disabled_tools: vec!["slack_update_canvas".into()],
+        ..config::McpSettings::default()
+    };
+    assert!(!off.tool_selected(Capability::SlackSends, "slack_update_canvas"));
+    assert!(off.tool_selected(Capability::SlackSends, "slack_create_canvas"));
+    assert_eq!(
+        super::sends::send_scope("slack_update_canvas"),
+        Some("canvases:write")
+    );
+    assert!(super::sends::web_api_tool("slack_update_canvas"));
+    assert_eq!(super::upstream::per_minute("slack_update_canvas"), 50);
+    let spec = super::sends::send_tools()
+        .into_iter()
+        .find(|spec| spec.name == "slack_update_canvas")
+        .unwrap();
+    assert!(spec.destructive);
+    assert_eq!(spec.capability, Capability::SlackSends);
+    let schema = serde_json::to_value((spec.input_schema)()).unwrap();
+    let mut required: Vec<&str> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    required.sort();
+    assert_eq!(required, ["canvas_id", "operation", "workspace"]);
+    let mut props: Vec<&str> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    props.sort();
+    assert_eq!(
+        props,
+        [
+            "canvas_id",
+            "content",
+            "operation",
+            "section_id",
+            "title",
+            "workspace"
+        ]
+    );
+}

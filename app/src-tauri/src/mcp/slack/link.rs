@@ -36,6 +36,10 @@ pub fn for_write(
     if tool == super::sends::CREATE_CANVAS {
         return canvas_link(&reply_text);
     }
+    if tool == super::sends::UPDATE_CANVAS {
+        // `canvases.edit` answers only `{"ok": true}`; the caller adds the link.
+        return canvas_link(&reply_text);
+    }
     let channel = text("channel_id")?;
     let thread = text("thread_ts").filter(|ts| permalink::is_ts(ts));
     match tool {
