@@ -221,6 +221,86 @@ pub fn prepare(raw: &str, me: &str, clock: &QueryClock) -> Result<PreparedQuery,
     })
 }
 
+/// Builds the companion GitHub search for ready, review-required pull requests
+/// when `raw` includes a positive `review-requested:@me` qualifier.
+///
+/// Replaces `review-requested:@me` with `is:open draft:false review:required`
+/// (without duplicating qualifiers already present) so callers can also
+/// discover pull requests where one of the viewer's teams is a CODEOWNERS
+/// owner even after GitHub clears the pending team review request.
+///
+/// Returns `None` when `raw` has no positive `review-requested:@me`, negates
+/// it, asks for drafts or closed/merged pull requests, sets a conflicting
+/// `review:` state, or explicitly asks for `user-review-requested:`.
+pub fn codeowners_companion_query(raw: &str) -> Option<String> {
+    let pieces = tokenize(raw).ok()?;
+    let mut saw_review_me = false;
+    let mut has_open = false;
+    let mut has_ready = false;
+    let mut has_review_required = false;
+    let mut kept = Vec::with_capacity(pieces.len() + 3);
+
+    for piece in pieces {
+        let key = piece.key.as_deref();
+        let val = piece.value.to_ascii_lowercase();
+        match (piece.negated, key, val.as_str()) {
+            (false, Some("review-requested"), "@me") => {
+                saw_review_me = true;
+                continue;
+            }
+            (true, Some("review-requested"), "@me") => return None,
+            (false, Some("user-review-requested"), _) => return None,
+            (false, Some("is"), "draft")
+            | (false, Some("draft"), "true")
+            | (true, Some("draft"), "false") => return None,
+            (false, Some("is"), "closed" | "merged")
+            | (false, Some("state"), "closed")
+            | (true, Some("is" | "state"), "open") => return None,
+            (false, Some("review"), "required") => {
+                has_review_required = true;
+            }
+            (false, Some("review"), _) | (true, Some("review"), "required") => return None,
+            (false, Some("is" | "state"), "open") => {
+                has_open = true;
+            }
+            (false, Some("draft"), "false") | (true, Some("is"), "draft") => {
+                has_ready = true;
+            }
+            _ => {}
+        }
+        kept.push(piece);
+    }
+
+    if !saw_review_me {
+        return None;
+    }
+    if !has_open {
+        kept.push(Piece {
+            negated: false,
+            key: Some("is".to_owned()),
+            value: "open".to_owned(),
+            quoted: false,
+        });
+    }
+    if !has_ready {
+        kept.push(Piece {
+            negated: false,
+            key: Some("draft".to_owned()),
+            value: "false".to_owned(),
+            quoted: false,
+        });
+    }
+    if !has_review_required {
+        kept.push(Piece {
+            negated: false,
+            key: Some("review".to_owned()),
+            value: "required".to_owned(),
+            quoted: false,
+        });
+    }
+    Some(kept.iter().map(render).collect::<Vec<_>>().join(" "))
+}
+
 /// ANDs the repository picker onto `query`.
 ///
 /// An empty picker leaves the query unchanged (one string). Otherwise the
@@ -885,6 +965,63 @@ mod tests {
         assert_eq!(
             and_repos(&base, &[]).unwrap(),
             vec!["is:pr repo:Acme/Widgets author:octocat".to_owned()]
+        );
+    }
+
+    #[test]
+    fn codeowners_companion_replaces_review_requested_me_for_ready_required_prs() {
+        assert_eq!(
+            codeowners_companion_query(
+                "is:open review-requested:@me is:pr state:open archived:false sort:updated-desc author:ada"
+            ),
+            Some(
+                "is:open is:pr state:open archived:false sort:updated-desc author:ada draft:false review:required"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            codeowners_companion_query("review-requested:@me author:ada"),
+            Some("author:ada is:open draft:false review:required".to_owned())
+        );
+        // No duplicates when draft:false / review:required already present.
+        assert_eq!(
+            codeowners_companion_query(
+                "is:open review-requested:@me draft:false review:required author:ada"
+            ),
+            Some("is:open draft:false review:required author:ada".to_owned())
+        );
+    }
+
+    #[test]
+    fn codeowners_companion_skips_unrelated_or_conflicting_queries() {
+        assert_eq!(codeowners_companion_query("is:open author:ada"), None);
+        assert_eq!(
+            codeowners_companion_query("is:open -review-requested:@me author:ada"),
+            None
+        );
+        assert_eq!(
+            codeowners_companion_query("is:open review-requested:@me is:draft author:ada"),
+            None
+        );
+        assert_eq!(
+            codeowners_companion_query("is:open review-requested:@me draft:true author:ada"),
+            None
+        );
+        assert_eq!(
+            codeowners_companion_query("review-requested:@me is:merged author:ada"),
+            None
+        );
+        assert_eq!(
+            codeowners_companion_query("is:open review-requested:@me review:approved author:ada"),
+            None
+        );
+        assert_eq!(
+            codeowners_companion_query("is:open review-requested:@me -review:required author:ada"),
+            None
+        );
+        assert_eq!(
+            codeowners_companion_query("is:open review-requested:@me user-review-requested:@me"),
+            None
         );
     }
 

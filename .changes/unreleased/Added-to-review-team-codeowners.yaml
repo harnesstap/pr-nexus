@@ -1,0 +1,3 @@
+kind: Added
+body: To review and its child views now also include ready pull requests still requiring review when one of your GitHub teams is a CODEOWNERS owner of the changed files, even after GitHub clears the pending team review request.
+time: 2026-12-24T07:53:00.000000Z
