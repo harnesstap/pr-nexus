@@ -267,6 +267,17 @@ test("link candidates put an exact number first and skip linked rows", () => {
   expect(candidatesFromRows(rows, [auth], new Set([1]), "12", 8).map((item) => item.id)).toEqual([2, 3]);
 });
 
+test("link candidates return newest unlinked PRs when blank and match PR URLs or owner/repo#n", () => {
+  const rows = [
+    row({ id: 1, number: 10, repo: "acme/billing", title: "Already linked", project_ids: [1], updated_at: "2026-10-05T00:00:00Z" }),
+    row({ id: 2, number: 42, repo: "acme/billing", title: "Retry webhook", updated_at: "2026-10-02T00:00:00Z" }),
+    row({ id: 3, number: 43, repo: "acme/widgets", title: "Add dark theme", updated_at: "2026-10-04T00:00:00Z" }),
+  ];
+  expect(candidatesFromRows(rows, [auth], new Set([1]), "", 8).map((item) => item.id)).toEqual([3, 2]);
+  expect(candidatesFromRows(rows, [auth], new Set([1]), "acme/billing#42", 8).map((item) => item.id)).toEqual([2]);
+  expect(candidatesFromRows(rows, [auth], new Set([1]), "https://github.com/acme/billing/pull/42/files", 8).map((item) => item.id)).toEqual([2]);
+});
+
 function quickRows(): SearchRow[] {
   // Same fixture as the Rust `quick_fixture`: 1 draft, 2 nobody asked, 3 failing CI,
   // 4 conflicts, 5 declined, 6 ready, 7 asked on Slack, 8 reviewer requested on GitHub.

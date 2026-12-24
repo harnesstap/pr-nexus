@@ -25,3 +25,10 @@ export function sidebarProjects<T extends { id: number; name: string; archived: 
     .filter((project) => !project.archived)
     .sort((left, right) => compareNames(left.name, right.name) || left.id - right.id);
 }
+
+/** Archived projects in sidebar order. Identity and `sort_order` are unchanged. */
+export function archivedProjects<T extends { id: number; name: string; archived: boolean }>(projects: readonly T[]): T[] {
+  return projects
+    .filter((project) => project.archived)
+    .sort((left, right) => compareNames(left.name, right.name) || left.id - right.id);
+}

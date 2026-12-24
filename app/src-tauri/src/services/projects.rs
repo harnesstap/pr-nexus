@@ -90,7 +90,52 @@ pub fn rows_by_id(state: &AppState, ids: Vec<i64>) -> Result<Vec<ListRow>, AppEr
     Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
-/// Open PRs the project dialog can link by hand: matching, not linked yet.
+/// Parses a pasted GitHub PR URL (`https://github.com/owner/repo/pull/12`) or `owner/repo#12`.
+fn parse_pr_link_query(raw: &str) -> Option<(String, String, u64)> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("github.com/"))
+    {
+        let mut parts = rest.split('/');
+        let owner = parts.next()?.trim();
+        let repo = parts.next()?.trim();
+        let kind = parts.next()?;
+        let num_part = parts.next()?;
+        if !owner.is_empty() && !repo.is_empty() && kind == "pull" {
+            let digits = num_part.split(['?', '#']).next().unwrap_or(num_part);
+            if let Ok(number) = digits.parse::<u64>() {
+                return Some((
+                    owner.to_ascii_lowercase(),
+                    repo.to_ascii_lowercase(),
+                    number,
+                ));
+            }
+        }
+        return None;
+    }
+    if let Some((repo_part, num_part)) = trimmed.split_once('#')
+        && let Some((owner, repo)) = repo_part.split_once('/')
+    {
+        let owner = owner.trim();
+        let repo = repo.trim();
+        if !owner.is_empty()
+            && !repo.is_empty()
+            && !repo.contains('/')
+            && let Ok(number) = num_part.trim().parse::<u64>()
+        {
+            return Some((
+                owner.to_ascii_lowercase(),
+                repo.to_ascii_lowercase(),
+                number,
+            ));
+        }
+    }
+    None
+}
+
+/// Open PRs a project can link by hand: matching (or most recently updated when blank), not linked yet.
 pub fn link_candidates(
     state: &AppState,
     project_id: i64,
@@ -98,8 +143,11 @@ pub fn link_candidates(
     limit: usize,
 ) -> Result<Vec<ListRow>, AppError> {
     let projects = all_projects(state)?;
-    let Some(found) = search_ids(state, &projects, &query)? else {
-        return Ok(Vec::new());
+    let pr_link = parse_pr_link_query(&query);
+    let found = if query.trim().is_empty() || pr_link.is_some() {
+        None
+    } else {
+        search_ids(state, &projects, &query)?
     };
     let linked: HashSet<i64> = state
         .store
@@ -112,14 +160,28 @@ pub fn link_candidates(
     let mut items: Vec<&listing::Item> = cached
         .iter()
         .filter(|item| {
-            found.contains(&item.row.id)
+            let matches_query = if let Some((ref owner, ref repo, number)) = pr_link {
+                item.row.number == number
+                    && item
+                        .row
+                        .repo
+                        .eq_ignore_ascii_case(&format!("{owner}/{repo}"))
+            } else if let Some(ref ids) = found {
+                ids.contains(&item.row.id)
+            } else {
+                true
+            };
+            matches_query
                 && !linked.contains(&item.row.id)
                 && !item.row.hidden
                 && item.row.state == "open"
         })
         .collect();
     // `12` or `#12` puts PR number 12 first, then the newest matches.
-    let exact: Option<u64> = query.trim().trim_start_matches('#').parse().ok();
+    let exact: Option<u64> = pr_link
+        .as_ref()
+        .map(|(_, _, number)| *number)
+        .or_else(|| query.trim().trim_start_matches('#').parse().ok());
     items.sort_by(|left, right| {
         (Some(right.row.number) == exact)
             .cmp(&(Some(left.row.number) == exact))
