@@ -865,6 +865,7 @@ fn the_settings_catalog_is_the_registry() {
         "slack_schedule_message",
         "slack_send_message",
         "slack_send_message_draft",
+        "slack_update_canvas",
     ] {
         let spec = registry.iter().find(|spec| spec.name == name);
         assert!(
@@ -1605,7 +1606,7 @@ async fn tools_list_schemas_are_compact_valid_and_bounded() {
     let session = h.session().await;
     let list = h.rpc(&session, 2, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 43);
+    assert_eq!(tools.len(), 44);
     fn check(schema: &Value, refs: &mut Vec<String>) {
         match schema {
             Value::Object(map) => {
@@ -1667,8 +1668,8 @@ async fn tools_list_schemas_are_compact_valid_and_bounded() {
         .unwrap()
         .len();
     assert!(
-        bytes <= 47_000,
-        "tools/list grew to {bytes} bytes; keep it compact (was 46,324)"
+        bytes <= 48_500,
+        "tools/list grew to {bytes} bytes; keep it compact (was 47,956 with slack_update_canvas)"
     );
 }
 
@@ -1705,6 +1706,7 @@ async fn edits_and_scheduled_cancellations_are_marked_destructive() {
             "set_pr_note",
             "set_project_jira_links",
             "slack_delete_scheduled_message",
+            "slack_update_canvas",
             "slack_update_message",
             "update_project",
         ]

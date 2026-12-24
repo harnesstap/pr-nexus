@@ -95,11 +95,11 @@ impl Upstream for Official {
     }
 }
 
-/// Answers an edit, the scheduled-message tools and a reaction removal with
-/// the Web API (§7.11): `chat.update`, `chat.scheduleMessage`,
-/// `chat.scheduledMessages.list`, `chat.deleteScheduledMessage` and
-/// `reactions.remove`, because Slack's MCP server cannot edit a message, list
-/// or cancel a scheduled one, or remove a reaction.
+/// Answers an edit, the scheduled-message tools, a reaction removal and a
+/// canvas edit with the Web API (§7.11): `chat.update`, `chat.scheduleMessage`,
+/// `chat.scheduledMessages.list`, `chat.deleteScheduledMessage`,
+/// `reactions.remove` and `canvases.edit`, because Slack's MCP server cannot
+/// edit a message, list or cancel a scheduled one, or remove a reaction.
 struct WebApi {
     vault: Arc<pr_nexus_providers::vault::Vault>,
     demo: bool,
@@ -119,7 +119,8 @@ impl ToolCaller for WebApi {
         arguments: JsonObject,
     ) -> Result<slack_mcp::schema::ToolOutput, ProviderError> {
         use super::sends::{
-            DELETE_SCHEDULED, LIST_SCHEDULED, REMOVE_REACTION, SCHEDULE_MESSAGE, UPDATE_MESSAGE,
+            DELETE_SCHEDULED, LIST_SCHEDULED, REMOVE_REACTION, SCHEDULE_MESSAGE, UPDATE_CANVAS,
+            UPDATE_MESSAGE,
         };
         use pr_nexus_providers::slack_mcp::{chat_schedule, reactions};
         let text = |key: &str| {
@@ -221,6 +222,28 @@ impl ToolCaller for WebApi {
                     serde_json::json!({ "result": removed_sentence(removed) }),
                 ))
             }
+            UPDATE_CANVAS => {
+                use pr_nexus_providers::slack_mcp::canvases_edit::{self, Change};
+                let optional = |key: &str| {
+                    arguments
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|value| !value.is_empty())
+                };
+                let edited = canvases_edit::edit_canvas(
+                    slack_mcp::SLACK_WEB_API,
+                    &self.vault,
+                    self.key(),
+                    text("canvas_id"),
+                    &Change {
+                        operation: text("operation"),
+                        section_id: optional("section_id"),
+                        content: optional("content"),
+                        title: optional("title"),
+                    },
+                )?;
+                Ok(reply(edited))
+            }
             other => Err(ProviderError::Unsupported(format!(
                 "{other} is not answered by the Web API"
             ))),
@@ -250,9 +273,9 @@ pub fn per_minute(tool: &str) -> usize {
         "slack_get_reactions" | "slack_read_canvas" => 50,
         "slack_read_channel" | "slack_read_thread" => 50,
         "slack_schedule_message" | "slack_add_reaction" => 50,
-        // `chat.update`, `chat.scheduledMessages.list` and
-        // `chat.deleteScheduledMessage` are Tier 3.
-        "slack_update_message" | "slack_list_scheduled_messages" => 50,
+        // `chat.update`, `chat.scheduledMessages.list`,
+        // `chat.deleteScheduledMessage` and `canvases.edit` are Tier 3.
+        "slack_update_message" | "slack_list_scheduled_messages" | "slack_update_canvas" => 50,
         "slack_delete_scheduled_message" => 50,
         // Slack documents "special" limits for sends; one a second at most.
         "slack_send_message" | "slack_send_message_draft" => 20,

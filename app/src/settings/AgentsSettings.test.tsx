@@ -359,6 +359,21 @@ test("a canvas proposal shows its title and content, and no channel", async () =
   expect(screen.getByRole("button", { name: "Approve proposal 4" })).toBeEnabled();
 });
 
+test("a canvas update proposal shows its canvas, operation and content", async () => {
+  const update = proposal(5, {
+    tool: "slack_update_canvas",
+    channel_id: null,
+    arguments: { canvas_id: "F0ACME0002", operation: "insert_after", section_id: "temp:C:abc123", content: "## Next week" },
+    held: { reason: "no_channel" },
+  });
+  const api = fakeMcp({ enabled: true, slack_reads: true, slack_sends: true }, [], FAKE_SLACK_WORKSPACES, [update]);
+  render(<AgentsSettings api={api} />);
+  const list = await screen.findByRole("list", { name: "Slack proposals" });
+  expect(within(list).getByText("Update canvas")).toBeInTheDocument();
+  expect(within(list).getByText(/Canvas F0ACME0002: insert after\s+Section temp:C:abc123\s+## Next week/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Approve proposal 5" })).toBeEnabled();
+});
+
 test("approving needs Slack sends on; rejecting does not", async () => {
   const api = fakeMcp({ enabled: true, slack_reads: true, slack_sends: false }, [], FAKE_SLACK_WORKSPACES, [proposal(1)]);
   render(<AgentsSettings api={api} />);

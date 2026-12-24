@@ -579,6 +579,7 @@ mod first_workspace_tests {
             "slack_send_message",
             "slack_create_canvas",
             "slack_update_message",
+            "slack_update_canvas",
             "slack_future_send",
         ] {
             assert!(

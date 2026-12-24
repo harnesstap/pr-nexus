@@ -26,6 +26,7 @@
 //! direct calls. `reactions.remove` takes back a reaction, which the MCP
 //! server can only add. Nothing else bypasses MCP.
 
+pub mod canvases_edit;
 pub mod chat_schedule;
 pub mod chat_update;
 pub mod http;

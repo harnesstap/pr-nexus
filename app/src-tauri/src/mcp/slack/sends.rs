@@ -1,5 +1,6 @@
 //! Slack writes agents ask for: send, schedule, cancel a scheduled message,
-//! draft, react, take a reaction back, create a canvas, edit a message (SPEC §10.1.3).
+//! draft, react, take a reaction back, create a canvas, edit a message or a
+//! canvas (SPEC §10.1.3).
 //!
 //! Each call names its workspace and becomes a [`Proposal`]. Whether it
 //! waits for the user follows [`SlackSendMode`]: `approve_all` holds every
@@ -252,6 +253,20 @@ pub fn send_tools() -> Vec<ToolSpec> {
             propose_canvas,
         ),
         spec(
+            UPDATE_CANVAS,
+            "Update a Slack canvas",
+            leak(format!(
+                "Change a canvas (`canvas_id`: `F…` or `T…/F…`) with one `operation`: `insert_after` or \
+                    `insert_before` (`section_id`, `content`), `insert_at_start` or `insert_at_end` \
+                    (`content`), `replace` (`content`; one `section_id`, or the whole canvas without \
+                    it), `delete` (`section_id`) or `rename` (`title`). `content` is Canvas-flavored \
+                    Markdown; section IDs come from slack_read_canvas.{AFTER}"
+            )),
+            true,
+            schema_for_type::<UpdateCanvasArgs>,
+            propose_update_canvas,
+        ),
+        spec(
             UPDATE_MESSAGE,
             "Edit a Slack message",
             leak(format!(
@@ -267,7 +282,7 @@ pub fn send_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "slack_get_proposal",
             title: "Check a Slack send",
-            description: "The state of a send, schedule, cancelled schedule, draft, reaction, removed reaction, canvas or edit this session asked for: \
+            description: "The state of a send, schedule, cancelled schedule, draft, reaction, removed reaction, canvas, canvas edit or edit this session asked for: \
                 `pending` (waiting for the user), `sent` (with Slack's reply in `result`), `failed` \
                 (Slack's error) or `rejected` by the user.",
             capability: Capability::SlackSends,
@@ -297,6 +312,11 @@ pub const DELETE_SCHEDULED: &str = "slack_delete_scheduled_message";
 /// Slack's MCP server can only add one.
 pub const REMOVE_REACTION: &str = "slack_remove_reaction";
 
+/// Edits a canvas. Answered by the Web API `canvases.edit` (see
+/// [`super::upstream::Upstream::web_api`]), with the same `canvases:write`
+/// scope as creating one.
+pub const UPDATE_CANVAS: &str = "slack_update_canvas";
+
 /// Lists the pending scheduled messages with `chat.scheduledMessages.list`.
 /// A read tool (see [`super::scheduled`]), answered by the Web API too.
 pub const LIST_SCHEDULED: &str = "slack_list_scheduled_messages";
@@ -306,7 +326,12 @@ pub const LIST_SCHEDULED: &str = "slack_list_scheduled_messages";
 pub fn web_api_tool(tool: &str) -> bool {
     matches!(
         tool,
-        UPDATE_MESSAGE | SCHEDULE_MESSAGE | DELETE_SCHEDULED | LIST_SCHEDULED | REMOVE_REACTION
+        UPDATE_MESSAGE
+            | SCHEDULE_MESSAGE
+            | DELETE_SCHEDULED
+            | LIST_SCHEDULED
+            | REMOVE_REACTION
+            | UPDATE_CANVAS
     )
 }
 
@@ -484,6 +509,26 @@ pub struct UpdateArgs {
     pub message_ts: String,
     /// The new text, standard Markdown. It replaces the whole message.
     pub text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCanvasArgs {
+    /// Workspace of the canvas (required).
+    pub workspace: String,
+    /// Canvas to change (`F…`); qualified IDs must be this workspace's.
+    pub canvas_id: String,
+    /// `insert_after`, `insert_before`, `insert_at_start`, `insert_at_end`, `replace`, `delete` or `rename`.
+    pub operation: String,
+    /// Section from slack_read_canvas.
+    #[serde(default)]
+    pub section_id: Option<String>,
+    /// Canvas-flavored Markdown to insert or replace with.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// New title, for `rename`.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -688,6 +733,119 @@ fn propose_delete_scheduled(state: &AppState, arguments: JsonObject) -> Result<V
     submit(state, &ws, DELETE_SCHEDULED, Some(channel), upstream)
 }
 
+/// A section ID as `slack_read_canvas` prints it (`temp:C:abc123`).
+fn valid_section_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.'))
+}
+
+/// The bare canvas ID, refusing one that is not a file ID or is qualified
+/// for another workspace (as `channel_in` does for channels).
+fn canvas_in(ws: &Exposed, value: &str) -> Result<String, AppError> {
+    let id = ids::parse(value)
+        .ok_or_else(|| validation(format!("canvas_id {value:?} is not a Slack ID")))?;
+    if !id.id.starts_with('F') {
+        return Err(validation(format!(
+            "canvas_id {value:?} must be a canvas ID (`F…`)"
+        )));
+    }
+    match id.qualifier {
+        Some(q) if q != ws.qualifier() && q != ws.team_id => Err(validation(format!(
+            "canvas_id belongs to workspace {q}, not {}",
+            ws.qualifier()
+        ))),
+        _ => Ok(id.id),
+    }
+}
+
+fn propose_update_canvas(state: &AppState, arguments: JsonObject) -> Result<Value, AppError> {
+    let UpdateCanvasArgs {
+        workspace,
+        canvas_id,
+        operation,
+        section_id,
+        content,
+        title,
+    } = parse(arguments)?;
+    let operation = operation.trim().to_ascii_lowercase();
+    let operation = operation.as_str();
+    let operations = pr_nexus_providers::slack_mcp::canvases_edit::OPERATIONS;
+    if !operations.contains(&operation) {
+        return Err(validation(format!(
+            "operation must be one of {}",
+            operations.join(", ")
+        )));
+    }
+    let section_id = section_id
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty());
+    if let Some(id) = &section_id
+        && !valid_section_id(id)
+    {
+        return Err(validation(
+            "section_id must be a section ID slack_read_canvas lists, such as temp:C:abc123",
+        ));
+    }
+    let given = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+    let needs_section = matches!(operation, "insert_after" | "insert_before" | "delete");
+    let takes_section = needs_section || operation == "replace";
+    let needs_content = operation != "delete" && operation != "rename";
+    if needs_section && section_id.is_none() {
+        return Err(validation(format!("{operation} needs section_id")));
+    }
+    if !takes_section && section_id.is_some() {
+        return Err(validation(format!("{operation} does not take section_id")));
+    }
+    if needs_content {
+        if !given(&content) {
+            return Err(validation(format!("{operation} needs content")));
+        }
+    } else if content.is_some() {
+        return Err(validation(format!("{operation} does not take content")));
+    }
+    if operation == "rename" {
+        if !given(&title) {
+            return Err(validation("rename needs title"));
+        }
+    } else if title.is_some() {
+        return Err(validation(format!(
+            "{operation} does not take title; use rename to change the title"
+        )));
+    }
+    let max = pr_nexus_providers::slack_mcp::canvases_edit::MAX_CONTENT_BYTES;
+    for (field, value) in [("content", &content), ("title", &title)] {
+        if value.as_deref().is_some_and(|v| v.len() > max) {
+            return Err(validation(format!("{field} must be at most 1 MiB")));
+        }
+    }
+    let ws = target(state, &workspace)?;
+    let canvas = canvas_in(&ws, &canvas_id)?;
+    let mut upstream = JsonObject::new();
+    upstream.insert("canvas_id".into(), json!(canvas));
+    upstream.insert("operation".into(), json!(operation));
+    put(&mut upstream, "section_id", section_id.map(Value::String));
+    put(
+        &mut upstream,
+        "content",
+        needs_content
+            .then_some(content)
+            .flatten()
+            .map(Value::String),
+    );
+    put(
+        &mut upstream,
+        "title",
+        title
+            .filter(|_| operation == "rename")
+            .map(|t| t.trim().to_owned())
+            .map(Value::String),
+    );
+    submit(state, &ws, UPDATE_CANVAS, None, upstream)
+}
+
 /// Record one write as a proposal, then send it, ask in the agent, or
 /// leave it waiting, as the send mode says. `channel` is bare.
 fn submit(
@@ -855,10 +1013,20 @@ pub(super) fn execute(state: &AppState, ws: &Exposed, id: u64) -> Result<Proposa
                     reply
                 })
                 .map_err(|err| explain(&tool, err));
-            let link = outcome
+            let mut link = outcome
                 .as_ref()
                 .ok()
                 .and_then(|reply| super::link::for_write(&ws.domain, &tool, &arguments, reply));
+            if outcome.is_ok()
+                && tool == UPDATE_CANVAS
+                && link.is_none()
+                && let Some(canvas) = arguments.get("canvas_id").and_then(Value::as_str)
+            {
+                link = Some(format!(
+                    "https://{}.slack.com/docs/{}/{canvas}",
+                    ws.domain, ws.team_id
+                ));
+            }
             if outcome.is_ok() && tool == UPDATE_MESSAGE {
                 remember_edit(state, ws, &arguments);
             }
@@ -921,7 +1089,7 @@ pub(super) fn send_scope(tool: &str) -> Option<&'static str> {
         | "slack_send_message_draft"
         | UPDATE_MESSAGE => Some("chat:write"),
         "slack_add_reaction" | REMOVE_REACTION => Some("reactions:write"),
-        CREATE_CANVAS => Some("canvases:write"),
+        CREATE_CANVAS | UPDATE_CANVAS => Some("canvases:write"),
         _ => None,
     }
 }
@@ -972,6 +1140,16 @@ fn explain(tool: &str, mut err: AppError) -> AppError {
     }
     let hint = if scope_hint.is_some() {
         scope_hint
+    } else if matches!(tool, CREATE_CANVAS | UPDATE_CANVAS)
+        && [
+            "free_team",
+            "paid_teams_only",
+            "not available on this workspace's slack plan",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        Some("Canvases are not available on Slack's free plan.".to_owned())
     } else if tool == CREATE_CANVAS
         && [
             "unknown tool",
