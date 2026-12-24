@@ -20,7 +20,7 @@ use crate::domain::{
 };
 use crate::error::{CoreError, ProviderError};
 use crate::providers::{ClassicProtection, OwnershipInputs, OwnershipProbe, VcsProvider};
-use crate::review::codeowners::{parse_codeowners, resolve_ownership};
+use crate::review::codeowners::{Owner, Rule, parse_codeowners, resolve_ownership};
 use crate::review::groups::{self, MarkedGroup};
 use crate::review::owners::{
     DecideOptions, GivenReadiness, Membership, OwnerCatalog, OwnerDecision, OwnerQuery,
@@ -671,6 +671,151 @@ fn team_members(
         complete: fetched.complete,
         members: fetched.logins,
     })
+}
+
+/// Outcome of checking whether any of the viewer's teams is a CODEOWNERS owner
+/// of a pull request's changed files.
+#[derive(Debug, Clone)]
+pub struct TeamCodeownerCheck {
+    /// True when at least one viewer team owns at least one changed file.
+    pub matched: bool,
+    /// True when the answer came from `ownership_cache` without calling GitHub.
+    pub from_cache: bool,
+    /// Fresh cache entry ready to store once `pr.id` is known (non-zero).
+    /// Already stored when `pr.id.0 != 0`.
+    pub cache_entry: Option<OwnershipCacheEntry>,
+}
+
+/// Checks whether any team in `viewer_teams` is a CODEOWNERS owner of `pr`'s
+/// changed files.
+///
+/// Reuses `ownership_cache` when `(head_sha, base_ref)` match (zero provider
+/// calls). On a cache miss, probes CODEOWNERS first and skips
+/// `ownership_inputs` when the repository has no CODEOWNERS file or no rule
+/// mentions any viewer team.
+pub fn check_viewer_team_codeowner(
+    store: &Store,
+    provider: &dyn VcsProvider,
+    pr: &PullRequest,
+    viewer_teams: &[TeamRef],
+    now: DateTime<Utc>,
+) -> Result<TeamCodeownerCheck, CoreError> {
+    if viewer_teams.is_empty() {
+        return Ok(TeamCodeownerCheck {
+            matched: false,
+            from_cache: true,
+            cache_entry: None,
+        });
+    }
+    if pr.id.0 != 0
+        && !pr.head_sha.is_empty()
+        && !pr.base_ref.is_empty()
+        && let Some(entry) = store.get_ownership_cache(pr.id)?
+        && let Some(cached) = CachedOwnership::for_pr(&entry, pr)
+        && let Some(probe) = cached.probe
+        && probe.head_sha == pr.head_sha
+        && probe.base_ref == pr.base_ref
+    {
+        let cat = catalog(&probe, &cached.inputs.files);
+        return Ok(TeamCodeownerCheck {
+            matched: teams_intersect(&cat.teams, viewer_teams),
+            from_cache: true,
+            cache_entry: None,
+        });
+    }
+
+    let probe = provider.ownership_probe(pr)?;
+    let Some(blob) = &probe.codeowners else {
+        return Ok(TeamCodeownerCheck {
+            matched: false,
+            from_cache: false,
+            cache_entry: None,
+        });
+    };
+    let Ok(rules) = parse_codeowners(&blob.text) else {
+        return Ok(TeamCodeownerCheck {
+            matched: false,
+            from_cache: false,
+            cache_entry: None,
+        });
+    };
+    if !rules_mention_any_team(&rules, viewer_teams) {
+        return Ok(TeamCodeownerCheck {
+            matched: false,
+            from_cache: false,
+            cache_entry: None,
+        });
+    }
+
+    let oid = Some(blob.oid.clone());
+    let cached_inputs = if pr.id.0 != 0 {
+        store.get_ownership_cache(pr.id)?.and_then(|entry| {
+            let same_key = entry.head_sha == probe.head_sha
+                && entry.base_ref == probe.base_ref
+                && entry.codeowners_oid == oid;
+            if same_key {
+                serde_json::from_str::<CachedOwnership>(&entry.decision_json)
+                    .ok()
+                    .map(|cached| cached.inputs)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    let mut cache_entry = None;
+    let inputs = match cached_inputs {
+        Some(inputs) => inputs,
+        None => {
+            let inputs = provider.ownership_inputs(pr, &probe)?;
+            let decision_json = serde_json::to_string(&CachedOwnership {
+                inputs: inputs.clone(),
+                code_owner_review_pending: None,
+                probe: Some(probe.clone()),
+            })
+            .map_err(|err| CoreError::Store(err.to_string()))?;
+            let entry = OwnershipCacheEntry {
+                pr_id: pr.id,
+                head_sha: probe.head_sha.clone(),
+                base_ref: probe.base_ref.clone(),
+                codeowners_oid: oid,
+                decision_json,
+                computed_at: now,
+            };
+            if pr.id.0 != 0 {
+                store.upsert_ownership_cache(entry)?;
+            } else {
+                cache_entry = Some(entry);
+            }
+            inputs
+        }
+    };
+
+    let owned = resolve_ownership(&rules, &inputs.files);
+    Ok(TeamCodeownerCheck {
+        matched: teams_intersect(&owned.teams, viewer_teams),
+        from_cache: false,
+        cache_entry,
+    })
+}
+
+fn rules_mention_any_team(rules: &[Rule], viewer_teams: &[TeamRef]) -> bool {
+    rules.iter().any(|rule| {
+        rule.owners.iter().any(|owner| {
+            matches!(owner, Owner::Team(team) if viewer_teams.iter().any(|v| same_team(team, v)))
+        })
+    })
+}
+
+fn teams_intersect(a: &[TeamRef], b: &[TeamRef]) -> bool {
+    a.iter()
+        .any(|left| b.iter().any(|right| same_team(left, right)))
+}
+
+fn same_team(a: &TeamRef, b: &TeamRef) -> bool {
+    a.org.eq_ignore_ascii_case(&b.org) && a.slug.eq_ignore_ascii_case(&b.slug)
 }
 
 #[cfg(test)]

@@ -12,10 +12,10 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::domain::{
-    AccountId, AccountKind, ChecksState, CloseReason, Involvement, Mergeable, PrState, ProviderRef,
-    PullRequest, Repository,
+    AccountId, AccountKind, ChecksState, CloseReason, Involvement, Mergeable, OwnershipCacheEntry,
+    PrState, ProviderRef, PullRequest, Repository, ReviewDecision,
 };
-use crate::error::CoreError;
+use crate::error::{CoreError, ProviderError};
 use crate::providers::{
     PrQuery, PrStatus, RateBudget, SearchBucket, SyncedPullRequest, VcsProvider,
 };
@@ -26,6 +26,13 @@ use crate::store::Store;
 pub const MINE_QUERY: &str = "is:pr is:open author:@me archived:false sort:updated-desc";
 pub const REVIEW_QUERY: &str =
     "is:pr is:open review-requested:@me archived:false sort:updated-desc";
+/// Companion search for ready, review-required pull requests the viewer has
+/// participated in, so team CODEOWNERS pull requests whose pending team review
+/// request was cleared after a comment review still land in To review.
+pub const CODEOWNERS_REVIEW_QUERY: &str = "is:pr is:open draft:false review:required archived:false involves:@me -author:@me sort:updated-desc";
+/// Maximum uncached CODEOWNERS ownership probes per review sync. Pull requests
+/// already cached for their `(head_sha, base_ref)` do not count toward this cap.
+pub const MAX_CODEOWNERS_PROBES_PER_SYNC: usize = 25;
 /// Page sizes for search, status and `nodes` refresh, largest first. GitHub
 /// stops a GraphQL query after about 10 s and answers 502. Mergeability is the
 /// slow part, about 0.3 s per pull request, so sync starts at 10 and drops to
@@ -231,6 +238,66 @@ pub fn on_demand_queries(
     match filter {
         Some(filter) => pack_repo_terms(&scoped, &filter.repo_terms()),
         None => scoped,
+    }
+}
+
+/// Companion search queries for ready, `REVIEW_REQUIRED` pull requests that
+/// may be owned by one of the viewer's teams via CODEOWNERS without a pending
+/// review request.
+fn codeowners_review_queries(
+    plan: &SyncPlan,
+    on_demand: bool,
+    scope: &TrackedScope,
+    filter: Option<&RemoteReviewFilter>,
+    terms: Option<&str>,
+) -> Vec<String> {
+    if let Some(filter) = filter {
+        if filter.draft == Some(true) || !filter.teams.is_empty() {
+            return Vec::new();
+        }
+        if matches!(
+            filter.review,
+            Some(
+                crate::review_filter::ReviewQualifier::Approved
+                    | crate::review_filter::ReviewQualifier::ChangesRequested
+            )
+        ) {
+            return Vec::new();
+        }
+    }
+    if on_demand {
+        let mut base = CODEOWNERS_REVIEW_QUERY.to_owned();
+        if let Some(filter) = filter {
+            for token in filter.qualifiers().split_whitespace() {
+                if token.eq_ignore_ascii_case("draft:false")
+                    || token.eq_ignore_ascii_case("review:required")
+                {
+                    continue;
+                }
+                base.push(' ');
+                base.push_str(token);
+            }
+        }
+        if let Some(terms) = terms.map(str::trim).filter(|terms| !terms.is_empty()) {
+            base.push(' ');
+            base.push_str(terms);
+        }
+        let scoped = scoped_queries(&base, scope);
+        return match filter {
+            Some(filter) => pack_repo_terms(&scoped, &filter.repo_terms()),
+            None => scoped,
+        };
+    }
+    match plan {
+        SyncPlan::Full(_) => scoped_queries(CODEOWNERS_REVIEW_QUERY, scope),
+        SyncPlan::Incremental { since, .. } => {
+            let base = format!(
+                "{} updated:>={}",
+                CODEOWNERS_REVIEW_QUERY.replace(" is:open", ""),
+                since.format("%Y-%m-%dT%H:%M:%SZ")
+            );
+            scoped_queries(&base, scope)
+        }
     }
 }
 
@@ -961,6 +1028,158 @@ fn sync_bucket(
         }
         done += batch.len();
     }
+    let mut pending_ownership_cache: HashMap<String, OwnershipCacheEntry> = HashMap::new();
+    let mut codeowners_added = 0usize;
+    if bucket == SearchBucket::ReviewRequested {
+        let viewer_teams = store.viewer_teams(account_id)?;
+        if viewer_teams.known && !viewer_teams.teams.is_empty() {
+            let mut co_queries = codeowners_review_queries(
+                &plan,
+                on_demand,
+                scope,
+                bucket_plan.filter.as_ref(),
+                bucket_plan.terms.as_deref(),
+            );
+            if !co_queries.is_empty() {
+                order_query_strings(&mut co_queries, hint);
+                let co_query = PrQuery {
+                    bucket: SearchBucket::ReviewRequested,
+                    queries: co_queries,
+                };
+                let mut ignore = |_: &[SyncedPullRequest]| {};
+                let co_fetched = match bucket_plan.limit {
+                    Some(limit) => provider
+                        .search_pull_requests_window(&co_query, limit, &mut ignore)
+                        .map(|window| window.rows),
+                    None => provider.search_pull_requests_paged(&co_query, &mut ignore),
+                };
+                match co_fetched {
+                    Ok(rows) => {
+                        let mut merged_co = Vec::new();
+                        merge_bucket(&mut merged_co, rows);
+                        let mut candidates: Vec<SyncedPullRequest> = Vec::new();
+                        for item in merged_co {
+                            let id = &item.pull_request.remote.id;
+                            if seen_ids.contains(id) {
+                                continue;
+                            }
+                            if item.pull_request.state != PrState::Open
+                                || item.pull_request.is_draft
+                            {
+                                continue;
+                            }
+                            if !in_scope(&item.pull_request.repo.owner, scope)
+                                || !keeps_hit(&item, &existing, &app_closed)
+                            {
+                                continue;
+                            }
+                            candidates.push(item);
+                        }
+                        let co_status_ids: Vec<ProviderRef> = candidates
+                            .iter()
+                            .filter(|item| !run.checked.contains(&item.pull_request.remote.id))
+                            .map(|item| item.pull_request.remote.clone())
+                            .collect();
+                        run.checked
+                            .extend(co_status_ids.iter().map(|id| id.id.clone()));
+                        for batch in co_status_ids.chunks(STATUS_BATCH) {
+                            match provider.pull_request_status(batch) {
+                                Ok(statuses) => {
+                                    for status in statuses {
+                                        run.statuses.insert(status.remote_id.clone(), status);
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::debug!(error = %err, "codeowners candidate status failed");
+                                    break;
+                                }
+                            }
+                        }
+                        let mut uncached_probes = 0usize;
+                        for mut item in candidates {
+                            let id = item.pull_request.remote.id.clone();
+                            let before = existing.iter().find(|pr| pr.remote.id == id);
+                            let status = run
+                                .statuses
+                                .get(&id)
+                                .cloned()
+                                .or_else(|| before.map(PrStatus::of));
+                            if let Some(status) = status {
+                                status.apply_to(&mut item.pull_request);
+                                status.copy_caches_to(&mut item);
+                            }
+                            if item.pull_request.state != PrState::Open
+                                || item.pull_request.is_draft
+                                || item.pull_request.review_decision
+                                    != Some(ReviewDecision::ReviewRequired)
+                            {
+                                continue;
+                            }
+                            let mut probe_pr = item.pull_request.clone();
+                            if let Some(prev) = before {
+                                probe_pr.id = prev.id;
+                            }
+                            if uncached_probes >= MAX_CODEOWNERS_PROBES_PER_SYNC {
+                                let cached_hit = probe_pr.id.0 != 0
+                                    && store
+                                        .get_ownership_cache(probe_pr.id)
+                                        .ok()
+                                        .flatten()
+                                        .and_then(|entry| {
+                                            crate::ownership::CachedOwnership::for_pr(
+                                                &entry, &probe_pr,
+                                            )
+                                        })
+                                        .is_some_and(|cached| cached.probe.is_some());
+                                if !cached_hit {
+                                    continue;
+                                }
+                            }
+                            match crate::ownership::check_viewer_team_codeowner(
+                                store,
+                                provider,
+                                &probe_pr,
+                                &viewer_teams.teams,
+                                now,
+                            ) {
+                                Ok(check) => {
+                                    if !check.from_cache {
+                                        uncached_probes += 1;
+                                    }
+                                    if check.matched {
+                                        if let Some(prev) = before {
+                                            item.pull_request.involvement |=
+                                                prev.involvement - flag;
+                                        }
+                                        item.pull_request.involvement |= flag;
+                                        seen_ids.insert(id.clone());
+                                        latest = latest.max(Some(item.pull_request.updated_at));
+                                        if let Some(entry) = check.cache_entry {
+                                            pending_ownership_cache.insert(id, entry);
+                                        }
+                                        kept.push(item);
+                                        codeowners_added += 1;
+                                    }
+                                }
+                                Err(CoreError::Provider(
+                                    ProviderError::RateLimited { .. }
+                                    | ProviderError::Unauthorized(_),
+                                )) => break,
+                                Err(err) => {
+                                    tracing::debug!(error = %err, "codeowners team check skipped");
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(error = %err, "codeowners review search skipped");
+                    }
+                }
+            }
+        }
+    }
+    let window_total = window_total.map(|total| total + codeowners_added as u64);
+
     let statuses = &run.statuses;
     let mut stored_ids = Vec::new();
     for item in &mut kept {
@@ -976,6 +1195,13 @@ fn sync_bucket(
             status.copy_caches_to(item);
         }
         writer.write(item)?;
+        if let Some(mut entry) = pending_ownership_cache.remove(&id)
+            && let Some(saved) = writer.row(&id)
+            && saved.id.0 != 0
+        {
+            entry.pr_id = saved.id;
+            let _ = store.upsert_ownership_cache(entry);
+        }
         stored_ids.push(id);
     }
     if let Ok(budget) = provider.rate_limit() {
@@ -1306,6 +1532,10 @@ impl<'a> Writer<'a> {
 
     pub(crate) fn rows(&self) -> impl Iterator<Item = &PullRequest> {
         self.order.iter().filter_map(|id| self.rows.get(id))
+    }
+
+    pub(crate) fn row(&self, remote_id: &str) -> Option<&PullRequest> {
+        self.rows.get(remote_id)
     }
 
     /// A stored row as a [`SyncedPullRequest`], with its repository's facts.
@@ -3578,6 +3808,197 @@ mod tests {
         assert_eq!(after.checks, ChecksState::Success);
         assert_eq!(after.requested_reviewers.len(), 1);
         assert_eq!(after.updated_at, stored.updated_at);
+    }
+
+    #[test]
+    fn review_sync_includes_ready_review_required_team_codeowners_prs_and_caches() {
+        use crate::domain::TeamRef;
+        use crate::providers::{
+            ClassicProtection, CodeownersBlob, OwnershipInputs, OwnershipProbe, TeamMembers,
+            VcsUser,
+        };
+        use crate::review::owners::ReviewBundle;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        struct CodeownersFake {
+            review: Vec<SyncedPullRequest>,
+            codeowners_hits: Vec<SyncedPullRequest>,
+            statuses: Vec<PrStatus>,
+            teams: Vec<TeamRef>,
+            codeowners_by_repo: HashMap<String, String>,
+            files_by_pr: HashMap<u64, Vec<String>>,
+            probe_calls: AtomicU32,
+            input_calls: AtomicU32,
+        }
+
+        impl VcsProvider for CodeownersFake {
+            fn kind(&self) -> crate::domain::VcsKind {
+                crate::domain::VcsKind::GitHub
+            }
+            fn viewer(&self) -> Result<VcsUser, ProviderError> {
+                Ok(VcsUser {
+                    id: "U_1".into(),
+                    login: "ada".into(),
+                    organizations: vec!["acme".into()],
+                    organizations_needing_sso: Vec::new(),
+                })
+            }
+            fn request_team_review(
+                &self,
+                _pr: &PullRequest,
+                _teams: &[TeamRef],
+            ) -> Result<(), ProviderError> {
+                Ok(())
+            }
+            fn viewer_teams(&self, _login: &str) -> Result<Option<Vec<TeamRef>>, ProviderError> {
+                Ok(Some(self.teams.clone()))
+            }
+            fn search_pull_requests(
+                &self,
+                query: &PrQuery,
+            ) -> Result<Vec<SyncedPullRequest>, ProviderError> {
+                if query.bucket == SearchBucket::Mine {
+                    return Ok(Vec::new());
+                }
+                if query.queries.iter().any(|q| q.contains("involves:@me")) {
+                    Ok(self.codeowners_hits.clone())
+                } else {
+                    Ok(self.review.clone())
+                }
+            }
+            fn pull_request_status(
+                &self,
+                ids: &[ProviderRef],
+            ) -> Result<Vec<PrStatus>, ProviderError> {
+                let wanted: HashSet<&str> = ids.iter().map(|id| id.id.as_str()).collect();
+                Ok(self
+                    .statuses
+                    .iter()
+                    .filter(|s| wanted.contains(s.remote_id.as_str()))
+                    .cloned()
+                    .collect())
+            }
+            fn refresh_pull_requests(
+                &self,
+                _ids: &[ProviderRef],
+            ) -> Result<Vec<SyncedPullRequest>, ProviderError> {
+                Ok(Vec::new())
+            }
+            fn ownership_probe(&self, pr: &PullRequest) -> Result<OwnershipProbe, ProviderError> {
+                self.probe_calls.fetch_add(1, Ordering::SeqCst);
+                let key = format!("{}/{}", pr.repo.owner, pr.repo.name);
+                Ok(OwnershipProbe {
+                    head_sha: pr.head_sha.clone(),
+                    base_ref: pr.base_ref.clone(),
+                    codeowners: self
+                        .codeowners_by_repo
+                        .get(&key)
+                        .map(|text| CodeownersBlob {
+                            path: ".github/CODEOWNERS".into(),
+                            oid: "oid-1".into(),
+                            text: text.clone(),
+                        }),
+                    reviews: ReviewBundle {
+                        fetched: true,
+                        complete: true,
+                        reviews: Vec::new(),
+                    },
+                    viewer_is_admin: false,
+                })
+            }
+            fn ownership_inputs(
+                &self,
+                pr: &PullRequest,
+                _probe: &OwnershipProbe,
+            ) -> Result<OwnershipInputs, ProviderError> {
+                self.input_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(OwnershipInputs {
+                    files: self
+                        .files_by_pr
+                        .get(&pr.number)
+                        .cloned()
+                        .unwrap_or_else(|| vec!["src/lib.rs".into()]),
+                    files_truncated: false,
+                    rules_require_code_owner: Some(true),
+                    rules_error: None,
+                    protection: ClassicProtection::Unknown {
+                        reason: "n/a".into(),
+                    },
+                })
+            }
+            fn team_members(&self, _team: &TeamRef) -> Result<TeamMembers, ProviderError> {
+                Ok(TeamMembers {
+                    complete: true,
+                    logins: Vec::new(),
+                })
+            }
+            fn rate_limit(&self) -> Result<RateBudget, ProviderError> {
+                Ok(sample_budget(5000, 4900))
+            }
+        }
+
+        let (_dir, store, account) = open_store();
+        let pending = pr("R1", "acme", 1, Involvement::REVIEW_REQUESTED);
+        let co_match = pr("C2", "acme", 2, Involvement::empty());
+        let mut co_draft = pr("C3", "acme", 3, Involvement::empty());
+        co_draft.pull_request.is_draft = true;
+        let co_approved = pr("C4", "acme", 4, Involvement::empty());
+        let mut co_other_team = pr("C5", "acme", 5, Involvement::empty());
+        co_other_team.pull_request.repo.name = "other".into();
+
+        let status_with = |id: &str, decision: ReviewDecision| {
+            let mut st = status(id, ChecksState::Success);
+            st.review_decision = Some(decision);
+            st
+        };
+
+        let provider = CodeownersFake {
+            review: vec![pending],
+            codeowners_hits: vec![co_match, co_draft, co_approved, co_other_team],
+            statuses: vec![
+                status_with("R1", ReviewDecision::ReviewRequired),
+                status_with("C2", ReviewDecision::ReviewRequired),
+                status_with("C3", ReviewDecision::ReviewRequired),
+                status_with("C4", ReviewDecision::Approved),
+                status_with("C5", ReviewDecision::ReviewRequired),
+            ],
+            teams: vec![TeamRef {
+                org: "acme".into(),
+                slug: "platform".into(),
+            }],
+            codeowners_by_repo: HashMap::from([
+                ("acme/widgets".into(), "* @acme/platform\n".into()),
+                ("acme/other".into(), "* @acme/billing\n".into()),
+            ]),
+            files_by_pr: HashMap::from([(2, vec!["src/main.rs".into()])]),
+            probe_calls: AtomicU32::new(0),
+            input_calls: AtomicU32::new(0),
+        };
+
+        sync_account(&store, &provider, account, SyncKind::Full, ts(30)).unwrap();
+
+        let prs = store.list_pull_requests_for_account(account).unwrap();
+        let mut numbers: Vec<u64> = prs
+            .iter()
+            .filter(|pr| pr.involvement.contains(Involvement::REVIEW_REQUESTED))
+            .map(|pr| pr.number)
+            .collect();
+        numbers.sort();
+        // R1 (pending request) + C2 (ready, REVIEW_REQUIRED, owned by @acme/platform).
+        // C3 (draft), C4 (approved), C5 (other team) are excluded.
+        assert_eq!(numbers, vec![1, 2]);
+        // C5 short-circuited after probe (billing != platform), so only C2 called ownership_inputs.
+        assert_eq!(provider.probe_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(provider.input_calls.load(Ordering::SeqCst), 1);
+        // C2's ownership was persisted in ownership_cache.
+        let c2 = row(&store, account, 2);
+        assert!(store.get_ownership_cache(c2.id).unwrap().is_some());
+
+        // Second full sync reuses ownership_cache for C2 with zero extra inputs/probe for C2.
+        sync_account(&store, &provider, account, SyncKind::Full, ts(60)).unwrap();
+        // Only C5 (not cached) probes again; C2 is a 0-call cache hit!
+        assert_eq!(provider.probe_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(provider.input_calls.load(Ordering::SeqCst), 1);
     }
 
     fn sample_budget(limit: u32, remaining: u32) -> RateBudget {

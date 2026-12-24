@@ -487,3 +487,50 @@ fn an_unresolvable_code_owner_review_is_probed_once_per_head() {
     resolve_unknown_code_owner_reviews(&store, &fake, &[moved], true, now(), 1).unwrap();
     assert_eq!(fake.probe_calls.load(Ordering::SeqCst), 3);
 }
+
+#[test]
+fn viewer_team_codeowner_check_matches_caches_and_short_circuits() {
+    let (_dir, store, pr) = seed();
+    let fake = Fake::new();
+    let viewer_teams = vec![TeamRef {
+        org: "ACME".into(),
+        slug: "Core".into(),
+    }];
+
+    // First check probes CODEOWNERS, fetches inputs, caches them, and matches case-insensitively.
+    let first = check_viewer_team_codeowner(&store, &fake, &pr, &viewer_teams, now()).unwrap();
+    assert!(first.matched);
+    assert!(!first.from_cache);
+    assert!(first.cache_entry.is_none());
+    assert_eq!(fake.probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.input_calls.load(Ordering::SeqCst), 1);
+
+    // Second check hits ownership_cache with zero provider calls.
+    let second = check_viewer_team_codeowner(&store, &fake, &pr, &viewer_teams, now()).unwrap();
+    assert!(second.matched);
+    assert!(second.from_cache);
+    assert_eq!(fake.probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.input_calls.load(Ordering::SeqCst), 1);
+
+    // A team not in CODEOWNERS short-circuits after probe without calling ownership_inputs.
+    let mut unsaved = pr.clone();
+    unsaved.id = crate::domain::PrId(0);
+    let other_team = vec![TeamRef {
+        org: "acme".into(),
+        slug: "billing".into(),
+    }];
+    let miss = check_viewer_team_codeowner(&store, &fake, &unsaved, &other_team, now()).unwrap();
+    assert!(!miss.matched);
+    assert!(!miss.from_cache);
+    assert!(miss.cache_entry.is_none());
+    assert_eq!(fake.probe_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(fake.input_calls.load(Ordering::SeqCst), 1);
+
+    // An unsaved PR (id == 0) that matches returns a cache_entry for the caller to persist.
+    let unsaved_hit =
+        check_viewer_team_codeowner(&store, &fake, &unsaved, &viewer_teams, now()).unwrap();
+    assert!(unsaved_hit.matched);
+    assert!(unsaved_hit.cache_entry.is_some());
+    assert_eq!(fake.probe_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(fake.input_calls.load(Ordering::SeqCst), 2);
+}

@@ -9,17 +9,25 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 use pr_nexus_core::domain::{
-    Account, AccountId, ChecksState, MergeStateStatus, Mergeable, PullRequest, Repository,
+    Account, AccountId, ChecksState, MergeStateStatus, Mergeable, OwnershipCacheEntry, PrState,
+    ProviderRef, PullRequest, Repository, ReviewDecision, TeamRef,
 };
-use pr_nexus_core::error::ProviderError;
+use pr_nexus_core::error::{CoreError, ProviderError};
 use pr_nexus_core::github_query::{self, QueryClock, SearchOrder};
-use pr_nexus_core::providers::SyncedPullRequest;
+use pr_nexus_core::ownership;
+use pr_nexus_core::providers::{SyncedPullRequest, VcsProvider};
+use pr_nexus_core::store::Store;
 use pr_nexus_providers::github::GithubClient;
 
 use crate::error::AppError;
 use crate::state::{self, AppState};
 
 const RESULT_CAP: usize = 1000;
+/// Maximum companion hits fetched per query when expanding `review-requested:@me`
+/// to ready, `REVIEW_REQUIRED` team CODEOWNERS pull requests.
+const CODEOWNERS_SEARCH_CAP: usize = 100;
+/// Maximum uncached CODEOWNERS ownership probes per GitHub search.
+const MAX_CODEOWNERS_PROBES_PER_QUERY: usize = 30;
 
 pub struct GithubQueryInput {
     pub query: String,
@@ -43,6 +51,7 @@ struct Held {
     synced: SyncedPullRequest,
     comments: u32,
     account: AccountId,
+    ownership_cache: Option<OwnershipCacheEntry>,
 }
 
 pub fn run(state: &AppState, input: GithubQueryInput) -> GithubQueryDto {
@@ -77,6 +86,7 @@ fn search(state: &AppState, input: GithubQueryInput) -> Result<GithubQueryDto, A
         offset_east_minutes: input.offset_minutes,
     };
     let limit = input.limit.clamp(1, RESULT_CAP);
+    let companion_raw = github_query::codeowners_companion_query(&parts.github);
     let mut plans = Vec::new();
     for account in &accounts {
         let prepared = match github_query::prepare(&parts.github, &account.login, &clock) {
@@ -87,23 +97,35 @@ fn search(state: &AppState, input: GithubQueryInput) -> Result<GithubQueryDto, A
             Ok(packed) => packed,
             Err(err) => return Ok(fail(&err.message())),
         };
-        plans.push((prepared, packed));
+        let companion_packed = companion_raw.as_deref().and_then(|raw| {
+            let prep = github_query::prepare(raw, &account.login, &clock).ok()?;
+            github_query::and_repos(&prep.q, &input.repos).ok()
+        });
+        plans.push((prepared, packed, companion_packed));
     }
     let open_only = plans
         .first()
-        .is_some_and(|(prepared, _)| prepared.open_only);
+        .is_some_and(|(prepared, _, _)| prepared.open_only);
     let order = plans
         .first()
-        .and_then(|(prepared, _)| prepared.order.clone());
+        .and_then(|(prepared, _, _)| prepared.order.clone());
 
     let mut held = Vec::new();
     let mut total = 0u64;
     let mut saw_ok = false;
     let mut first_fail: Option<String> = None;
-    for (account, (prepared, packed)) in accounts.iter().zip(plans) {
+    for (account, (prepared, packed, companion_packed)) in accounts.iter().zip(plans) {
         let sort = prepared.order.as_ref().map(|order| order.sort.as_str());
         let descending = prepared.order.as_ref().is_none_or(|order| order.descending);
-        match search_account(state, account, &packed, sort, descending, limit) {
+        match search_account(
+            state,
+            account,
+            &packed,
+            companion_packed.as_deref(),
+            sort,
+            descending,
+            limit,
+        ) {
             Ok(found) => {
                 saw_ok = true;
                 total += found.total;
@@ -151,6 +173,7 @@ fn search_account(
     state: &AppState,
     account: &Account,
     packed: &[String],
+    companion_packed: Option<&[String]>,
     sort: Option<&str>,
     descending: bool,
     limit: usize,
@@ -170,6 +193,7 @@ fn search_account(
                     synced: hit.synced,
                     comments: hit.comments,
                     account: account.id,
+                    ownership_cache: None,
                 }));
             }
             Err(err) if is_validation(&err) => {
@@ -178,7 +202,211 @@ fn search_account(
             Err(err) => return Err(SearchFail::Other(plain_provider(&err))),
         }
     }
+    if let Some(companion_queries) = companion_packed {
+        let extra = search_codeowners_companion(
+            state,
+            account,
+            &client,
+            companion_queries,
+            &hits,
+            host,
+            sort,
+            descending,
+            limit,
+        );
+        total += extra.len() as u64;
+        hits.extend(extra);
+    }
     Ok(AccountHits { total, hits })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_codeowners_companion(
+    state: &AppState,
+    account: &Account,
+    client: &GithubClient,
+    companion_queries: &[String],
+    primary_hits: &[Held],
+    host: &str,
+    sort: Option<&str>,
+    descending: bool,
+    limit: usize,
+) -> Vec<Held> {
+    let teams = resolve_viewer_teams(&state.store, client, account);
+    if teams.is_empty() {
+        return Vec::new();
+    }
+    let already_found: HashSet<&str> = primary_hits
+        .iter()
+        .map(|hit| hit.synced.pull_request.remote.id.as_str())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    let cap = limit.min(CODEOWNERS_SEARCH_CAP);
+    for query in companion_queries {
+        match client.search_issues(query, sort, descending, host, cap) {
+            Ok(page) => {
+                for hit in page.hits {
+                    let id = &hit.synced.pull_request.remote.id;
+                    if already_found.contains(id.as_str()) || !seen.insert(id.clone()) {
+                        continue;
+                    }
+                    if hit.synced.pull_request.state != PrState::Open
+                        || hit.synced.pull_request.is_draft
+                    {
+                        continue;
+                    }
+                    candidates.push(Held {
+                        synced: hit.synced,
+                        comments: hit.comments,
+                        account: account.id,
+                        ownership_cache: None,
+                    });
+                }
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "codeowners companion search skipped");
+                break;
+            }
+        }
+    }
+    filter_codeowners_candidates(
+        &state.store,
+        client,
+        account.id,
+        candidates,
+        &teams,
+        Utc::now(),
+        MAX_CODEOWNERS_PROBES_PER_QUERY,
+    )
+}
+
+fn resolve_viewer_teams(
+    store: &Store,
+    provider: &dyn VcsProvider,
+    account: &Account,
+) -> Vec<TeamRef> {
+    let cached = store.viewer_teams(account.id).unwrap_or_default();
+    if cached.known {
+        return cached.teams;
+    }
+    match provider.viewer_teams(&account.login) {
+        Ok(Some(teams)) => {
+            let _ = store.replace_viewer_teams(account.id, &teams);
+            teams
+        }
+        Ok(None) => Vec::new(),
+        Err(err) => {
+            tracing::debug!(error = %err, "viewer teams lookup skipped for github search");
+            Vec::new()
+        }
+    }
+}
+
+/// Hydrates companion search candidates (for `head_sha`, `base_ref`, and
+/// `review_decision`) and keeps only open, non-draft, `REVIEW_REQUIRED` pull
+/// requests where one of `viewer_teams` is a CODEOWNERS owner of the changed
+/// files.
+fn filter_codeowners_candidates(
+    store: &Store,
+    provider: &dyn VcsProvider,
+    account_id: AccountId,
+    mut candidates: Vec<Held>,
+    viewer_teams: &[TeamRef],
+    now: chrono::DateTime<Utc>,
+    max_uncached_probes: usize,
+) -> Vec<Held> {
+    if candidates.is_empty() || viewer_teams.is_empty() {
+        return Vec::new();
+    }
+    let existing = store
+        .list_pull_requests_for_account(account_id)
+        .unwrap_or_default();
+    let by_node: HashMap<String, PullRequest> = existing
+        .into_iter()
+        .map(|pr| (pr.remote.id.clone(), pr))
+        .collect();
+
+    let mut need_refresh: Vec<ProviderRef> = Vec::new();
+    for hit in &mut candidates {
+        let node = &hit.synced.pull_request.remote.id;
+        if let Some(stored) = by_node.get(node) {
+            let incoming = hit.synced.pull_request.clone();
+            let mut merged = merge_hit(Some(stored.clone()), incoming);
+            merged.id = stored.id;
+            hit.synced.pull_request = merged;
+        }
+        let pr = &hit.synced.pull_request;
+        if pr.head_sha.is_empty() || pr.base_ref.is_empty() || pr.review_decision.is_none() {
+            need_refresh.push(pr.remote.clone());
+        }
+    }
+
+    if !need_refresh.is_empty() {
+        match provider.refresh_pull_requests(&need_refresh) {
+            Ok(refreshed) => {
+                let mut by_refreshed: HashMap<String, SyncedPullRequest> = refreshed
+                    .into_iter()
+                    .map(|item| (item.pull_request.remote.id.clone(), item))
+                    .collect();
+                for hit in &mut candidates {
+                    let node = &hit.synced.pull_request.remote.id;
+                    if let Some(mut fresh) = by_refreshed.remove(node) {
+                        fresh.pull_request.id = hit.synced.pull_request.id;
+                        fresh.pull_request.involvement |= hit.synced.pull_request.involvement;
+                        hit.synced = fresh;
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "codeowners candidate refresh skipped");
+            }
+        }
+    }
+
+    let mut kept = Vec::new();
+    let mut uncached_probes = 0usize;
+    for mut hit in candidates {
+        let pr = &hit.synced.pull_request;
+        if pr.state != PrState::Open
+            || pr.is_draft
+            || pr.review_decision != Some(ReviewDecision::ReviewRequired)
+            || pr.head_sha.is_empty()
+            || pr.base_ref.is_empty()
+        {
+            continue;
+        }
+        if uncached_probes >= max_uncached_probes {
+            let cached_hit = pr.id.0 != 0
+                && store
+                    .get_ownership_cache(pr.id)
+                    .ok()
+                    .flatten()
+                    .and_then(|entry| ownership::CachedOwnership::for_pr(&entry, pr))
+                    .is_some_and(|cached| cached.probe.is_some());
+            if !cached_hit {
+                continue;
+            }
+        }
+        match ownership::check_viewer_team_codeowner(store, provider, pr, viewer_teams, now) {
+            Ok(check) => {
+                if !check.from_cache {
+                    uncached_probes += 1;
+                }
+                if check.matched {
+                    hit.ownership_cache = check.cache_entry;
+                    kept.push(hit);
+                }
+            }
+            Err(CoreError::Provider(
+                ProviderError::RateLimited { .. } | ProviderError::Unauthorized(_),
+            )) => break,
+            Err(err) => {
+                tracing::debug!(error = %err, "codeowners candidate check skipped");
+            }
+        }
+    }
+    kept
 }
 
 fn is_validation(err: &ProviderError) -> bool {
@@ -266,7 +494,12 @@ fn save_hits(state: &AppState, hits: &[Held]) -> Result<Vec<i64>, AppError> {
                 repo_ids.insert(key, saved.id);
                 saved.id
             };
-            ids[index] = state.store.upsert_pull_request(repo_id, pr)?.id.0;
+            let saved = state.store.upsert_pull_request(repo_id, pr)?;
+            if let Some(mut entry) = hits[index].ownership_cache.clone() {
+                entry.pr_id = saved.id;
+                let _ = state.store.upsert_ownership_cache(entry);
+            }
+            ids[index] = saved.id.0;
         }
     }
     Ok(ids)
@@ -631,6 +864,7 @@ mod tests {
         Held {
             comments: 1,
             account: account.id,
+            ownership_cache: None,
             synced: SyncedPullRequest {
                 repo_node_id: None,
                 default_branch: None,
@@ -688,5 +922,197 @@ mod tests {
             "https://ghe.example.test/api/v3"
         );
         assert_eq!(api_base("not a host"), "https://api.github.com");
+    }
+
+    #[test]
+    fn codeowners_candidates_hydrate_filter_and_cache() {
+        use pr_nexus_core::domain::VcsKind;
+        use pr_nexus_core::providers::{
+            ClassicProtection, CodeownersBlob, OwnershipInputs, OwnershipProbe, PrQuery, PrStatus,
+            RateBudget, TeamMembers, VcsUser,
+        };
+        use pr_nexus_core::review::owners::ReviewBundle;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        struct FakeProvider {
+            refreshed: Vec<SyncedPullRequest>,
+            codeowners_by_repo: HashMap<String, String>,
+            probe_calls: AtomicU32,
+            input_calls: AtomicU32,
+        }
+
+        impl VcsProvider for FakeProvider {
+            fn kind(&self) -> VcsKind {
+                VcsKind::GitHub
+            }
+            fn viewer(&self) -> Result<VcsUser, ProviderError> {
+                Ok(VcsUser {
+                    id: "U_1".into(),
+                    login: "octocat".into(),
+                    organizations: vec!["acme".into()],
+                    organizations_needing_sso: Vec::new(),
+                })
+            }
+            fn search_pull_requests(
+                &self,
+                _query: &PrQuery,
+            ) -> Result<Vec<SyncedPullRequest>, ProviderError> {
+                Ok(Vec::new())
+            }
+            fn pull_request_status(
+                &self,
+                _ids: &[ProviderRef],
+            ) -> Result<Vec<PrStatus>, ProviderError> {
+                Ok(Vec::new())
+            }
+            fn refresh_pull_requests(
+                &self,
+                ids: &[ProviderRef],
+            ) -> Result<Vec<SyncedPullRequest>, ProviderError> {
+                let wanted: HashSet<&str> = ids.iter().map(|id| id.id.as_str()).collect();
+                Ok(self
+                    .refreshed
+                    .iter()
+                    .filter(|item| wanted.contains(item.pull_request.remote.id.as_str()))
+                    .cloned()
+                    .collect())
+            }
+            fn ownership_probe(&self, pr: &PullRequest) -> Result<OwnershipProbe, ProviderError> {
+                self.probe_calls.fetch_add(1, Ordering::SeqCst);
+                let key = format!("{}/{}", pr.repo.owner, pr.repo.name);
+                Ok(OwnershipProbe {
+                    head_sha: pr.head_sha.clone(),
+                    base_ref: pr.base_ref.clone(),
+                    codeowners: self
+                        .codeowners_by_repo
+                        .get(&key)
+                        .map(|text| CodeownersBlob {
+                            path: ".github/CODEOWNERS".into(),
+                            oid: "oid-1".into(),
+                            text: text.clone(),
+                        }),
+                    reviews: ReviewBundle {
+                        fetched: true,
+                        complete: true,
+                        reviews: Vec::new(),
+                    },
+                    viewer_is_admin: false,
+                })
+            }
+            fn ownership_inputs(
+                &self,
+                _pr: &PullRequest,
+                _probe: &OwnershipProbe,
+            ) -> Result<OwnershipInputs, ProviderError> {
+                self.input_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(OwnershipInputs {
+                    files: vec!["src/lib.rs".into()],
+                    files_truncated: false,
+                    rules_require_code_owner: Some(true),
+                    rules_error: None,
+                    protection: ClassicProtection::Unknown {
+                        reason: "n/a".into(),
+                    },
+                })
+            }
+            fn team_members(&self, _team: &TeamRef) -> Result<TeamMembers, ProviderError> {
+                Ok(TeamMembers {
+                    complete: true,
+                    logins: Vec::new(),
+                })
+            }
+            fn request_team_review(
+                &self,
+                _pr: &PullRequest,
+                _teams: &[TeamRef],
+            ) -> Result<(), ProviderError> {
+                Ok(())
+            }
+            fn rate_limit(&self) -> Result<RateBudget, ProviderError> {
+                Ok(RateBudget {
+                    limit: 5000,
+                    remaining: 4999,
+                    reset_at: Utc::now(),
+                    cost: 1,
+                    secondary_until: None,
+                })
+            }
+        }
+
+        let (_dir, state) = state();
+        let acc = account(&state, "octocat");
+        let make_fresh =
+            |node: &str, num: u64, repo: &str, draft: bool, decision: ReviewDecision| {
+                let mut h = hit(&acc, node, PrState::Open, num, "Candidate");
+                h.synced.pull_request.repo.name = repo.into();
+                h.synced.pull_request.is_draft = draft;
+                h.synced.pull_request.head_sha = format!("sha-{num}");
+                h.synced.pull_request.base_ref = "main".into();
+                h.synced.pull_request.review_decision = Some(decision);
+                h.synced
+            };
+
+        let provider = FakeProvider {
+            refreshed: vec![
+                make_fresh("PR_1", 1, "widgets", false, ReviewDecision::ReviewRequired),
+                make_fresh("PR_2", 2, "widgets", true, ReviewDecision::ReviewRequired),
+                make_fresh("PR_3", 3, "widgets", false, ReviewDecision::Approved),
+                make_fresh("PR_4", 4, "other", false, ReviewDecision::ReviewRequired),
+            ],
+            codeowners_by_repo: HashMap::from([
+                ("acme/widgets".into(), "* @acme/platform\n".into()),
+                ("acme/other".into(), "* @acme/billing\n".into()),
+            ]),
+            probe_calls: AtomicU32::new(0),
+            input_calls: AtomicU32::new(0),
+        };
+        let teams = vec![TeamRef {
+            org: "acme".into(),
+            slug: "platform".into(),
+        }];
+        let candidates = vec![
+            hit(&acc, "PR_1", PrState::Open, 1, "Ready owned"),
+            hit(&acc, "PR_2", PrState::Open, 2, "Draft owned"),
+            hit(&acc, "PR_3", PrState::Open, 3, "Approved owned"),
+            hit(&acc, "PR_4", PrState::Open, 4, "Ready other team"),
+        ];
+
+        let kept = filter_codeowners_candidates(
+            &state.store,
+            &provider,
+            acc.id,
+            candidates,
+            &teams,
+            Utc::now(),
+            30,
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].synced.pull_request.number, 1);
+        assert!(kept[0].ownership_cache.is_some());
+        assert_eq!(provider.probe_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(provider.input_calls.load(Ordering::SeqCst), 1);
+
+        // Saving persists the ownership_cache entry so a repeat search makes zero ownership calls.
+        let ids = save_hits(&state, &kept).unwrap();
+        assert_eq!(ids.len(), 1);
+        assert!(
+            state
+                .store
+                .get_ownership_cache(pr_nexus_core::domain::PrId(ids[0]))
+                .unwrap()
+                .is_some()
+        );
+        let repeat = filter_codeowners_candidates(
+            &state.store,
+            &provider,
+            acc.id,
+            vec![hit(&acc, "PR_1", PrState::Open, 1, "Ready owned")],
+            &teams,
+            Utc::now(),
+            30,
+        );
+        assert_eq!(repeat.len(), 1);
+        assert_eq!(provider.probe_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(provider.input_calls.load(Ordering::SeqCst), 1);
     }
 }
