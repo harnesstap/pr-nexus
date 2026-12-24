@@ -3,7 +3,7 @@ import { DismissedReviewChip } from "../slack/DismissedReviewChip";
 import { DismissedReviewsGroupChip } from "../slack/DismissedReviewsGroup";
 import type { ListRow, ProjectDto } from "../api";
 import type { StackPlace } from "./stack";
-import { AlertIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CommentIcon, DraftIcon, FunnelIcon, MoreIcon, SlackLogo, StackIcon } from "../icons";
+import { AlertIcon, ArchiveIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CommentIcon, DraftIcon, FunnelIcon, MoreIcon, SlackLogo, StackIcon } from "../icons";
 import { SearchField } from "./SearchField";
 import { Tooltip } from "../Tooltip";
 import { ListPlaceholder, RefreshViewButton, SearchingPill } from "./SearchingPill";
@@ -12,6 +12,7 @@ import { NextActionBadge } from "./NextActionBadge";
 import { QuickFilters } from "./QuickFilters";
 import { RepoPicker } from "./RepoPicker";
 import { AddToProjectMenu } from "./AddToProjectMenu";
+import { ProjectAddPrPopover } from "./ProjectAddPrPopover";
 import { SelectionBar } from "./SelectionBar";
 import { approvableSelection } from "./approveSelection";
 import { GitHubRowButton, StarButton } from "./StarButton";
@@ -132,7 +133,8 @@ interface Props {
   /** Opens the project dialog (rules, linked PRs) from the section ⋯ menu. */
   onEditProject: (id: number) => void;
   /** Manual links from dropping rows on a project section, or "Add to project". */
-  onLinkPrs: (projectId: number, prIds: number[]) => void;
+  onLinkPrs: (projectId: number, prIds: number[]) => Promise<void> | void;
+  onLinkCandidates?: (projectId: number, query: string, limit: number) => Promise<ListRow[]>;
   /** "Add to project → New project from selection…"; rejects with the reason. */
   onCreateProjectWithPrs: (name: string, prIds: number[]) => Promise<void>;
   /** The current view's selection, for the sidebar's "Add N selected PRs". */
@@ -277,6 +279,7 @@ export function PrList({
   onDelete,
   onEditProject,
   onLinkPrs,
+  onLinkCandidates,
   onCreateProjectWithPrs,
   onSelectionChange,
   onShownIds,
@@ -837,6 +840,11 @@ export function PrList({
               </h1>
             </Tooltip>
           )}
+          {titleProject?.archived && (
+            <span className="mt-1 inline-block rounded bg-slate-800 px-1.5 py-0.5 text-[11px] font-medium text-slate-400">
+              Archived
+            </span>
+          )}
           {editing?.error && editing.where === "title" && <p className="text-xs text-rose-300">{editing.error}</p>}
           {titleProject && <ProjectInfo project={titleProject} onOpen={onOpen} className="mt-0.5 max-w-md" />}
           <p className="text-sm text-slate-400">
@@ -844,7 +852,34 @@ export function PrList({
             {openLimitHint && <span className="text-amber-200/80"> · {openLimitHint}</span>}
           </p>
         </div>
-        <RefreshViewButton onRefresh={onRefreshView} running={refreshingView || githubSearching} />
+        <div className="flex shrink-0 items-center gap-1.5">
+          {titleProject && !titleProject.archived && onLinkCandidates && (
+            <ProjectAddPrPopover
+              key={titleProject.id}
+              project={titleProject}
+              loadCandidates={onLinkCandidates}
+              onLinkPr={(projectId, prId) => onLinkPrs(projectId, [prId])}
+            />
+          )}
+          {titleProject && (
+            <Tooltip
+              label={titleProject.archived ? "Unarchive project" : "Archive project"}
+              detail={titleProject.archived ? "Move back to active projects" : "Hide from active projects; you can unarchive it anytime"}
+              align="end"
+            >
+              <button
+                type="button"
+                aria-label={titleProject.archived ? "Unarchive project" : "Archive project"}
+                className="inline-flex h-7 items-center gap-1.5 rounded border border-slate-700 bg-slate-900 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white"
+                onClick={() => onArchive(titleProject.id)}
+              >
+                <ArchiveIcon size={13} />
+                <span>{titleProject.archived ? "Unarchive" : "Archive"}</span>
+              </button>
+            </Tooltip>
+          )}
+          <RefreshViewButton onRefresh={onRefreshView} running={refreshingView || githubSearching} />
+        </div>
       </header>
       {/* Controls share one row while they fit. On a narrow list (detail panel open, or the
           window at its minimum) the row wraps instead of overlapping: the search keeps 8rem,
@@ -1062,7 +1097,7 @@ export function PrList({
                           Edit auto-link rules
                         </button>
                         <button type="button" className="block w-full px-3 py-1.5 text-left" onClick={() => { onArchive(section.projectId!); setSectionMenu(null); }}>
-                          Archive project
+                          {sectionProject(section.projectId)?.archived ? "Unarchive project" : "Archive project"}
                         </button>
                         <button type="button" className="block w-full px-3 py-1.5 text-left" onClick={() => { setDeleteFor(section); setSectionMenu(null); }}>
                           Delete project

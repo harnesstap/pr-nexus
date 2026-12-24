@@ -19,6 +19,7 @@ export function ProjectRow({
   count,
   menuOpen,
   flash = false,
+  archived = false,
   projectId,
   onSelect,
   onMenu,
@@ -32,6 +33,7 @@ export function ProjectRow({
   count: number | null;
   menuOpen: boolean;
   flash?: boolean;
+  archived?: boolean;
   projectId: number;
   onSelect: () => void;
   onMenu: (x: number, y: number, anchor: HTMLElement | null) => void;
@@ -42,7 +44,7 @@ export function ProjectRow({
 }) {
   const badgeId = useId();
   const [over, setOver] = useState(false);
-  const tone = over || flash ? "bg-violet-500/20 text-white ring-1 ring-violet-400" : selected ? "bg-slate-800 text-white" : "text-slate-300 hover:bg-slate-900";
+  const tone = over || flash ? "bg-violet-500/20 text-white ring-1 ring-violet-400" : selected ? "bg-slate-800 text-white" : archived ? "text-slate-400 hover:bg-slate-900 hover:text-slate-200" : "text-slate-300 hover:bg-slate-900";
   const described = count != null && formatViewCount(count) != null;
   return (
     <div
@@ -105,6 +107,7 @@ export function ProjectRow({
 
 export function ProjectMenu({
   name,
+  archived = false,
   x,
   y,
   onClose,
@@ -113,6 +116,7 @@ export function ProjectMenu({
   onDelete,
 }: {
   name: string;
+  archived?: boolean;
   x: number;
   y: number;
   onClose: (restore: boolean) => void;
@@ -207,7 +211,7 @@ export function ProjectMenu({
         Edit auto-link rules
       </button>
       <button type="button" role="menuitem" tabIndex={-1} className={ITEM} onClick={() => pick(onArchive)}>
-        Archive project
+        {archived ? "Unarchive project" : "Archive project"}
       </button>
       <button type="button" role="menuitem" tabIndex={-1} className={`${ITEM} text-rose-200`} onClick={() => pick(onDelete)}>
         Delete project

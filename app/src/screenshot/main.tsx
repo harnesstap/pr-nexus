@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import App from "../App";
 import { ErrorBoundary } from "../ErrorBoundary";
 import "../index.css";
-import { pageFromRows, type PageRequest } from "../list/paging";
+import { candidatesFromRows, pageFromRows, type PageRequest } from "../list/paging";
 import { DATA_CHANGED_EVENT } from "../api";
 import type { BulkRequest, JiraLinkDto, JiraLinkInput, ListRow, McpClientId, McpOutcome, McpSettings, PrWarning, RequestMessage, ReviewTarget, StatsPeriod } from "../api";
 import { fakeMcp, sampleActivity } from "../settings/fakes";
@@ -184,7 +184,36 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   load_more_reviews: () => boot.sync,
   search_reviews: () => boot.sync,
   filter_reviews: () => boot.sync,
-  list_projects: () => projects,
+  list_projects: () => projects.map((project) => ({ ...project })),
+  archive_project: (args) => {
+    const id = Number(args.id);
+    const archived = Boolean(args.archived);
+    const project = projects.find((item) => item.id === id);
+    if (project) {
+      project.archived = archived;
+    }
+    return null;
+  },
+  link_candidates: (args) => {
+    const projectId = Number(args.projectId);
+    const query = String(args.query ?? "");
+    const limit = Number(args.limit ?? 12);
+    const linked = new Set(rows.filter((row) => row.project_ids.includes(projectId)).map((row) => row.id));
+    return candidatesFromRows(rows, projects, linked, query, limit);
+  },
+  link_prs: (args) => {
+    const projectId = Number(args.projectId);
+    const prIds = (args.prIds as number[]) ?? [];
+    let changed = 0;
+    for (const prId of prIds) {
+      const row = rows.find((item) => item.id === prId);
+      if (row && !row.project_ids.includes(projectId)) {
+        row.project_ids.push(projectId);
+        changed += 1;
+      }
+    }
+    return { changed, undo: [] };
+  },
   list_sidebar_views: () => (sidebarTree() ? treeViews() : null),
   save_sidebar_views: (args) => (sidebarTree() ? args.views : null),
   sidebar_collapse: () => ({ views: false, projects: false, parents: [] }),

@@ -44,7 +44,7 @@ import { loadProjectCounts } from "./projectCount";
 import { knownTotal, loadViewCounts, localRuleCounts, type RemoteFetch } from "./viewCount";
 import { DEFAULT_REVIEW_SLA, DEFAULT_REVIEW_WARN_HOURS, type ReviewSla } from "./sla";
 import { loadStandupRows, standupRecap } from "./standup";
-import { sidebarProjects } from "./projects";
+import { archivedProjects, sidebarProjects } from "./projects";
 import { GlobalCommands } from "./GlobalCommands";
 import type { PageRequest } from "./paging";
 
@@ -122,6 +122,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   const [projectCounts, setProjectCounts] = useState<Record<number, number | null>>({});
   const [projectMenu, setProjectMenu] = useState<{ id: number; x: number; y: number; anchor: HTMLElement | null } | null>(null);
   const [deleteProjectId, setDeleteProjectId] = useState<number | null>(null);
+  const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [remotes, setRemotes] = useState<Record<string, RemoteFetch>>({});
   const [dueTick, setDueTick] = useState(0);
   const [views, setViews] = useState<Record<string, SavedView>>({});
@@ -1107,9 +1108,36 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
     }
   }
 
-  function archiveProject(id: number) {
+  async function archiveProject(id: number) {
     const project = projects.find((item) => item.id === id);
-    void api.archiveProject(id, !(project?.archived ?? false)).then(reload);
+    if (!project) {
+      return;
+    }
+    const nextArchived = !project.archived;
+    setError(null);
+    try {
+      await api.archiveProject(id, nextArchived);
+      await reload();
+      if (nextArchived && viewKey === `project:${id}` && !showArchivedProjects) {
+        setViewKey("mine");
+      }
+      setNotice({
+        text: nextArchived ? `Archived ${project.name}` : `Unarchived ${project.name}`,
+        undo: () => {
+          void api
+            .archiveProject(id, !nextArchived)
+            .then(async () => {
+              await reload();
+              if (nextArchived) {
+                setViewKey(`project:${id}`);
+              }
+            })
+            .catch((err: unknown) => setError(errorMessage(err)));
+        },
+      });
+    } catch (err) {
+      setError(errorMessage(err));
+    }
   }
 
   function removeProject(id: number) {
@@ -1168,6 +1196,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
   }
 
   const activeProjects = sidebarProjects(projects);
+  const archivedList = archivedProjects(projects);
   const sidebarSearching = sidebarSearchOpen && sidebarFind.trim() !== "";
   const shownProjects = sidebarSearching ? activeProjects.filter((project) => nameMatches(project.name, sidebarFind)) : activeProjects;
   const sidebarFound = sidebarSearching ? sidebarMatches(catalog, activeProjects, sidebarFind) : [];
@@ -1329,15 +1358,51 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                 onDropPrs={(ids) => void linkPrs(project.id, ids)}
               />
             ))}
+            {!sidebarSearching && archivedList.length > 0 && (
+              <div className="mt-1 border-t border-slate-800/80 pt-1">
+                <button
+                  type="button"
+                  aria-expanded={showArchivedProjects}
+                  className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-slate-500 hover:bg-slate-900 hover:text-slate-300"
+                  onClick={() => setShowArchivedProjects((current) => !current)}
+                >
+                  <span aria-hidden="true" className="text-[10px]">
+                    {showArchivedProjects ? "▾" : "▸"}
+                  </span>
+                  <span>Archived ({archivedList.length})</span>
+                </button>
+                {showArchivedProjects && (
+                  <div className="mt-0.5 flex flex-col gap-0.5">
+                    {archivedList.map((project) => (
+                      <ProjectRow
+                        key={project.id}
+                        name={project.name}
+                        color={project.color}
+                        archived
+                        selected={viewKey === `project:${project.id}`}
+                        count={null}
+                        menuOpen={projectMenu?.id === project.id}
+                        flash={flash === project.id}
+                        projectId={project.id}
+                        onSelect={() => setViewKey(`project:${project.id}`)}
+                        onMenu={(x, y, anchor) => openProjectMenu(project.id, x, y, anchor)}
+                        onDropPrs={(ids) => void linkPrs(project.id, ids)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>}
           {projectMenu && menuProject && (
             <ProjectMenu
               name={menuProject.name}
+              archived={menuProject.archived}
               x={projectMenu.x}
               y={projectMenu.y}
               onClose={closeProjectMenu}
               onEdit={() => setEditingProject(menuProject.id)}
-              onArchive={() => archiveProject(menuProject.id)}
+              onArchive={() => void archiveProject(menuProject.id)}
               onDelete={() => setDeleteProjectId(menuProject.id)}
             />
           )}
@@ -1614,10 +1679,11 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                   await api.renameProject(id, name);
                   await reload();
                 }}
-                onArchive={archiveProject}
+                onArchive={(id) => void archiveProject(id)}
                 onDelete={removeProject}
                 onEditProject={setEditingProject}
-                onLinkPrs={(projectId, ids) => void linkPrs(projectId, ids)}
+                onLinkPrs={(projectId, ids) => linkPrs(projectId, ids)}
+                onLinkCandidates={api.linkCandidates}
                 onCreateProjectWithPrs={createProjectWithPrs}
                 onSelectionChange={setSelection}
                 onShownIds={onShownIds}

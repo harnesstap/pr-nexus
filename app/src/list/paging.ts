@@ -468,15 +468,34 @@ function elsewhereFor(rows: readonly SearchRow[], projects: readonly ProjectDto[
   };
 }
 
-/** Linked-PR candidates for the project dialog: open, visible, not linked, matching. */
-export function candidatesFromRows(rows: readonly SearchRow[], projects: readonly ProjectDto[], linked: ReadonlySet<number>, query: string, limit: number): ListRow[] {
-  const terms = normalizeSearch(query).split(/\s+/).filter((term) => term.length > 0);
-  if (terms.length === 0) {
-    return [];
+function parsePrLinkCandidate(raw: string): { owner: string; repo: string; number: number } | null {
+  const trimmed = raw.trim();
+  const urlMatch = /^(?:https?:\/\/)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i.exec(trimmed);
+  if (urlMatch) {
+    return { owner: urlMatch[1].toLowerCase(), repo: urlMatch[2].toLowerCase(), number: Number(urlMatch[3]) };
   }
-  const exact = query.trim().replace(/^#/, "");
+  const refMatch = /^([^/\s]+)\/([^/\s#]+)#(\d+)$/.exec(trimmed);
+  if (refMatch) {
+    return { owner: refMatch[1].toLowerCase(), repo: refMatch[2].toLowerCase(), number: Number(refMatch[3]) };
+  }
+  return null;
+}
+
+/** Linked-PR candidates for a project: open, visible, not linked, matching (or newest when blank). */
+export function candidatesFromRows(rows: readonly SearchRow[], projects: readonly ProjectDto[], linked: ReadonlySet<number>, query: string, limit: number): ListRow[] {
+  const prLink = parsePrLinkCandidate(query);
+  const terms = prLink ? [] : normalizeSearch(query).split(/\s+/).filter((term) => term.length > 0);
+  const exact = prLink ? String(prLink.number) : query.trim().replace(/^#/, "");
   return rows
-    .filter((row) => !linked.has(row.id) && !row.hidden && row.state === "open" && matchesTerms(row, projects, terms))
+    .filter((row) => {
+      if (linked.has(row.id) || row.hidden || row.state !== "open") {
+        return false;
+      }
+      if (prLink) {
+        return row.number === prLink.number && row.repo.toLowerCase() === `${prLink.owner}/${prLink.repo}`;
+      }
+      return terms.length === 0 || matchesTerms(row, projects, terms);
+    })
     .sort((left, right) => Number(String(right.number) === exact) - Number(String(left.number) === exact) || compare(left, right, "updated", "desc"))
     .slice(0, limit)
     .map(listRow);

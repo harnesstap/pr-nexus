@@ -854,3 +854,38 @@ test("My PRs never searches GitHub with its filters", async () => {
   await new Promise((resolve) => setTimeout(resolve, 600));
   expect(filterReviews).not.toHaveBeenCalled();
 });
+
+test("project view header archives and unarchives a project and shows Archived toggle in sidebar", async () => {
+  const list = [
+    { id: 1, name: "Checkout", color: "#7c5cbf", archived: false, description: "", sort_order: 0, jira_links: [] },
+    { id: 2, name: "Legacy API", color: "#3f6f8f", archived: false, description: "", sort_order: 1, jira_links: [] },
+  ];
+  const fake = api(list);
+  fake.listProjects = () => Promise.resolve(list.map((item) => ({ ...item })));
+  fake.archiveProject = vi.fn((id: number, archived: boolean) => {
+    const found = list.find((item) => item.id === id);
+    if (found) {
+      found.archived = archived;
+    }
+    return Promise.resolve();
+  });
+
+  render(<ListScreen api={fake} boot={boot} onBoot={() => undefined} />);
+  const region = screen.getByRole("region", { name: "Projects" });
+  fireEvent.click(await within(region).findByRole("button", { name: "Legacy API" }));
+
+  expect(await screen.findByRole("button", { name: "Add PR" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Archive project" }));
+
+  await waitFor(() => expect(fake.archiveProject).toHaveBeenCalledWith(2, true));
+  expect(await screen.findByRole("status")).toHaveTextContent("Archived Legacy API");
+
+  const archivedToggle = await within(region).findByRole("button", { name: /Archived \(1\)/ });
+  fireEvent.click(archivedToggle);
+  fireEvent.click(await within(region).findByRole("button", { name: "Legacy API" }));
+
+  const unarchiveBtn = await screen.findByRole("button", { name: "Unarchive project" });
+  fireEvent.click(unarchiveBtn);
+  await waitFor(() => expect(fake.archiveProject).toHaveBeenCalledWith(2, false));
+  expect(await screen.findByRole("status")).toHaveTextContent("Unarchived Legacy API");
+});

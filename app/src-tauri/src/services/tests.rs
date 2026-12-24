@@ -207,7 +207,47 @@ fn project_lifecycle_and_links() {
     let found = listed.iter().find(|p| p.id == created.id).unwrap();
     assert!(found.archived);
     assert_eq!(found.name, "Acme rollout");
+    projects::archive_project(state, created.id, false).unwrap();
+    let listed = projects::list_projects(state).unwrap();
+    assert!(!listed.iter().find(|p| p.id == created.id).unwrap().archived);
     assert!(projects::link_prs(state, 9999, vec![pr]).is_err());
+}
+
+#[test]
+fn link_candidates_returns_recent_unlinked_and_matches_pr_links() {
+    let fx = fixture("link_candidates");
+    let state = &fx.state;
+    let project = projects::create_project(state, "Acme migration".into()).unwrap();
+    let all = projects::link_candidates(state, project.id, String::new(), 10).unwrap();
+    assert!(!all.is_empty());
+    let target = all[0].clone();
+
+    let by_hash = projects::link_candidates(
+        state,
+        project.id,
+        format!("{}#{}", target.repo, target.number),
+        10,
+    )
+    .unwrap();
+    assert_eq!(by_hash.len(), 1);
+    assert_eq!(by_hash[0].id, target.id);
+
+    let by_url = projects::link_candidates(
+        state,
+        project.id,
+        format!(
+            "https://github.com/{}/pull/{}/files",
+            target.repo, target.number
+        ),
+        10,
+    )
+    .unwrap();
+    assert_eq!(by_url.len(), 1);
+    assert_eq!(by_url[0].id, target.id);
+
+    projects::link_prs(state, project.id, vec![target.id]).unwrap();
+    let after = projects::link_candidates(state, project.id, String::new(), 10).unwrap();
+    assert!(!after.iter().any(|row| row.id == target.id));
 }
 
 #[test]
