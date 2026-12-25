@@ -673,19 +673,6 @@ impl fmt::Display for ChatKind {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_enum_text_fails() {
-        assert!(PrState::from_str("opened").is_err());
-        assert!(AuthMode::from_str("oauth").is_err());
-        assert_eq!(PrState::from_str("merged").unwrap(), PrState::Merged);
-        assert_eq!(CloseReason::ChannelArchived.as_str(), "channel_archived");
-    }
-}
-
 /// One JIRA reference on a project, in display order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JiraLink {
@@ -705,4 +692,17 @@ pub struct PrNote {
     pub pr: PrId,
     pub note: String,
     pub updated_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_enum_text_fails() {
+        assert!(PrState::from_str("opened").is_err());
+        assert!(AuthMode::from_str("oauth").is_err());
+        assert_eq!(PrState::from_str("merged").unwrap(), PrState::Merged);
+        assert_eq!(CloseReason::ChannelArchived.as_str(), "channel_archived");
+    }
 }
