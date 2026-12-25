@@ -218,15 +218,19 @@ export function Wizard({ api, boot, onFinished, onCancel, cancelLabel }: Props) 
       if (step === "connect_chat") {
         await api.saveSlack(slackFields.clientId, slackFields.clientSecret, slackFields.redirectUri);
       }
+      // The saved flag must use this step's value: the state update below
+      // is not visible until the next render.
+      let skipped = mappingSkipped;
       if (step === "chat_mapping") {
         if (csv.trim()) {
           const summary = await api.importMapping(csv, workspace);
           rememberWorkspace(workspace);
           setMappingNote(`${summary.rows} rows imported`);
-          setMappingSkipped(false);
+          skipped = false;
         } else if (boot.mapping_count === 0) {
-          setMappingSkipped(true);
+          skipped = true;
         }
+        setMappingSkipped(skipped);
       }
       const done = [...completed];
       if (!done.includes(step)) {
@@ -237,7 +241,7 @@ export function Wizard({ api, boot, onFinished, onCancel, cancelLabel }: Props) 
       await api.saveOnboarding({
         step: steps[next] ?? step,
         completed: done,
-        mapping_skipped: mappingSkipped,
+        mapping_skipped: skipped,
         slack_skipped: slackSkipped,
         finished_at: finishedAt,
       });

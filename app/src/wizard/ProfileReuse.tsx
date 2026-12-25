@@ -1,6 +1,6 @@
 import { plainText } from "../textInput";
 import { useEffect, useState } from "react";
-import type { Api, ProfileDto, ReuseFrom, ReuseItems, ReuseOptions } from "../api";
+import { errorMessage, type Api, type ProfileDto, type ReuseFrom, type ReuseItems, type ReuseOptions } from "../api";
 import { ChevronLeftIcon } from "../icons";
 import { ProfileAvatar } from "../list/AccountMenu";
 
@@ -75,7 +75,7 @@ export function ProfileReuse({ api, profiles, onCreated, onCancel }: Props) {
       );
       onCreated(await api.createProfile(trimmed, reuse));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }

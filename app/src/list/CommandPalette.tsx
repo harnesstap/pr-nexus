@@ -59,10 +59,6 @@ export function filterCommands(commands: readonly PaletteCommand[], query: strin
     .map((item) => item.command);
 }
 
-export function prText(row: ListRow): string {
-  return `#${row.number} ${row.title} ${row.repo}`;
-}
-
 /** PRs whose number, title or repo fuzzy-match, best first, at most `limit`. */
 export function filterPrs(rows: readonly ListRow[], query: string, limit = 8): ListRow[] {
   const q = query.trim().replace(/^#/, "");

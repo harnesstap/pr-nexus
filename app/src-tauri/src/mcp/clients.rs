@@ -12,6 +12,8 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -515,7 +517,8 @@ pub fn backup_path(path: &Path) -> PathBuf {
 }
 
 /// Writes `text` over `path` through a temp file and a rename, keeping the
-/// original's permissions and leaving a backup of it first.
+/// original's permissions and leaving a backup of it first. A new file is
+/// owner-only on unix: it holds the MCP bearer token.
 fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     let dir = path.parent().ok_or("The config path has no folder")?;
     fs::create_dir_all(dir).map_err(|err| format!("Could not create {}: {err}", dir.display()))?;
@@ -542,11 +545,11 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
 fn tempfile_in(dir: &Path) -> Result<(PathBuf, fs::File), String> {
     for attempt in 0..100u32 {
         let candidate = dir.join(format!(".pr-nexus-{}-{attempt}.tmp", std::process::id()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&candidate) {
             Ok(file) => return Ok((candidate, file)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(format!("Could not write in {}: {err}", dir.display())),
@@ -639,6 +642,8 @@ pub fn state(client: Client, env: &Env, url: &str, token: &str) -> ClientState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     const URL: &str = "http://127.0.0.1:47900/mcp";
     const TOKEN: &str = "pnx_example";
@@ -713,6 +718,23 @@ mod tests {
         assert_eq!(config_path(Client::Opencode, &e), oc.join("opencode.json"));
         fs::write(oc.join("opencode.jsonc"), "{}").unwrap();
         assert_eq!(config_path(Client::Opencode, &e), oc.join("opencode.jsonc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_config_file_is_owner_only_and_an_existing_one_keeps_its_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("new/mcp.json");
+        write_atomically(&fresh, "{}").unwrap();
+        let mode = fs::metadata(&fresh).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let shared = dir.path().join("shared.json");
+        fs::write(&shared, "{}").unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomically(&shared, "{\"a\": 1}").unwrap();
+        let mode = fs::metadata(&shared).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
     }
 
     #[test]

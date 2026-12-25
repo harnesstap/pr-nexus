@@ -1,0 +1,3 @@
+kind: Fixed
+body: "A new MCP client config file that holds the PR Nexus token is created readable by its owner only, a second Slack sign-in can still be cancelled after the first one ends, setup saves whether the Slack mapping step was skipped correctly, deleting a project reports a failure and leaves its view, backend errors show their message instead of \"[object Object]\", and a pull request's detail and close state are written in one transaction."
+time: 2026-12-24T16:20:00Z

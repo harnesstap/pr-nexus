@@ -101,11 +101,6 @@ export function nextCustomKey(views: readonly SidebarView[]): string {
   return `custom:${max + 1}`;
 }
 
-export function withView(views: readonly SidebarView[], next: SidebarView): SidebarView[] {
-  const without = views.filter((view) => view.key !== next.key);
-  return normalizeCatalog([...without, next]);
-}
-
 export function duplicateOf(views: readonly SidebarView[], source: SidebarView): SidebarView {
   const key = nextCustomKey(views);
   return {

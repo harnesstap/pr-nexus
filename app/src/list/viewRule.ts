@@ -211,10 +211,6 @@ export function matchesBumpOnly(due: boolean, raw: string): boolean {
   return tokens.every((token) => token.key !== "bump" || matchToken(token, facts, false));
 }
 
-export function unfinishedQuote(raw: string): boolean {
-  return scan(raw) === null;
-}
-
 function localPair(key: string, value: string): boolean {
   if (value === "") {
     return false;

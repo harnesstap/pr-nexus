@@ -541,21 +541,6 @@ export function ciLabel(checks: string): string {
   }
 }
 
-export function reviewLabel(decision: string | null): string | null {
-  switch (decision) {
-    case "approved":
-      return "Approved";
-    case "changes_requested":
-      return "Changes requested";
-    case "review_required":
-      return "Review pending";
-    case null:
-      return null;
-    default:
-      return decision;
-  }
-}
-
 function displayedProjects(projects: readonly ProjectDto[], filters: Filters): ProjectDto[] {
   return projects
     .filter((project) => filters.archived || !project.archived)
@@ -683,19 +668,6 @@ function repoList(value: unknown): string[] {
 }
 
 export type Tone = "good" | "bad" | "warn" | "pending" | "muted";
-
-export function reviewTone(decision: string | null): Tone {
-  switch (decision) {
-    case "approved":
-      return "good";
-    case "changes_requested":
-      return "bad";
-    case "review_required":
-      return "pending";
-    default:
-      return "muted";
-  }
-}
 
 export function ciTone(checks: string): Tone {
   switch (ciBucket(checks)) {

@@ -551,3 +551,33 @@ test("I've authorized says so when GitHub has not confirmed yet", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /I've authorized/ }));
   expect(await screen.findByText("GitHub hasn't confirmed yet. Finish in the browser and try again.")).toBeInTheDocument();
 });
+
+test("the mapping step saves the skipped flag it just decided", async () => {
+  const saved: boolean[] = [];
+  const saveOnboarding: Api["saveOnboarding"] = (state) => {
+    saved.push(state.mapping_skipped);
+    return Promise.resolve();
+  };
+  const { unmount } = render(
+    <Wizard api={api({ saveOnboarding })} boot={{ ...boot, resume_step: "chat_mapping" }} onFinished={() => undefined} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByRole("heading", { name: /Done/ })).toBeInTheDocument();
+  expect(saved).toEqual([true]);
+  unmount();
+
+  saved.length = 0;
+  render(
+    <Wizard
+      api={api({ saveOnboarding, importMapping: () => Promise.resolve({ rows: 1 }) })}
+      boot={{ ...boot, onboarding: { ...boot.onboarding, mapping_skipped: true }, resume_step: "chat_mapping" }}
+      onFinished={() => undefined}
+    />,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: /Mapping CSV/ }), {
+    target: { value: "github_org,github_team_slug,github_team_name,slack_channel_name,slack_channel_id\nacme,web,Web,#web,C1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Import & next" }));
+  expect(await screen.findByRole("heading", { name: /Done/ })).toBeInTheDocument();
+  expect(saved).toEqual([false]);
+});

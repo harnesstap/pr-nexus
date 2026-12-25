@@ -697,7 +697,14 @@ pub async fn slack_connect(
         &cancel,
     )
     .await;
-    lock(&state.slack_cancel).take();
+    // A newer sign-in may have replaced this one's handle: leave it in place
+    // so that sign-in can still be cancelled.
+    {
+        let mut slot = lock(&state.slack_cancel);
+        if slot.as_ref().is_some_and(|current| current.same(&cancel)) {
+            slot.take();
+        }
+    }
     let connected = result.map_err(auth_error)?;
     blocking::run(move || {
         note_slack_added(&state, agents.as_deref());
