@@ -1140,8 +1140,17 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
     }
   }
 
-  function removeProject(id: number) {
-    void api.deleteProject(id).then(reload);
+  async function removeProject(id: number) {
+    setError(null);
+    try {
+      await api.deleteProject(id);
+      await reload();
+      if (viewKey === `project:${id}`) {
+        setViewKey("mine");
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    }
   }
 
   function openProjectMenu(id: number, x: number, y: number, anchor: HTMLElement | null) {
@@ -1413,7 +1422,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
               onConfirm={() => {
                 const id = deletingProject.id;
                 setDeleteProjectId(null);
-                removeProject(id);
+                void removeProject(id);
               }}
             />
           )}

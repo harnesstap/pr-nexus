@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { tauriApi, type Api, type Bootstrap } from "./api";
+import { errorMessage, tauriApi, type Api, type Bootstrap } from "./api";
 import { KeyringBanner } from "./KeyringBanner";
 import { forgetDraftRecords } from "./detail/draftRecord";
 import { ListScreen } from "./list/ListScreen";
@@ -24,7 +24,7 @@ export default function App({ api = tauriApi }: Props) {
     void api
       .bootstrap()
       .then(setBoot)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not open PR Nexus"));
+      .catch((err: unknown) => setError(errorMessage(err)));
   }, [api]);
 
   if (error) {
@@ -46,7 +46,7 @@ export default function App({ api = tauriApi }: Props) {
     api
       .bootstrap()
       .then(setBoot)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not open PR Nexus"));
+      .catch((err: unknown) => setError(errorMessage(err)));
   const switchProfile = (id: string) => {
     if (!api.switchProfile) {
       return;

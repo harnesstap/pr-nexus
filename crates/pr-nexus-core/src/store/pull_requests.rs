@@ -157,7 +157,10 @@ impl Store {
     pub fn update_pull_request_detail(&self, pr: &PullRequest) -> Result<(), CoreError> {
         let pr = pr.clone();
         self.write(move |conn| {
-            conn.execute(
+            // One transaction, so a reader never sees the reviewers or
+            // assignees deleted and not yet written back.
+            let tx = conn.transaction().map_err(db)?;
+            tx.execute(
                 "UPDATE pull_requests SET
                     state = CASE WHEN pull_requests.state = 'merged' THEN pull_requests.state ELSE ?1 END,
                     is_draft = ?2,
@@ -191,8 +194,9 @@ impl Store {
                 ],
             )
             .map_err(db)?;
-            replace_reviewers(conn, pr.id.0, &pr)?;
-            replace_assignees(conn, pr.id.0, &pr)?;
+            replace_reviewers(&tx, pr.id.0, &pr)?;
+            replace_assignees(&tx, pr.id.0, &pr)?;
+            tx.commit().map_err(db)?;
             Ok(())
         })
     }
@@ -306,20 +310,24 @@ impl Store {
     pub fn mark_closed_from_app(&self, id: PrId, now: DateTime<Utc>) -> Result<(), CoreError> {
         let stamp = format_ts(now);
         self.write(move |conn| {
-            conn.execute(
+            // Closed state and close note commit together: without the note,
+            // a lagging search would reopen the pull request.
+            let tx = conn.transaction().map_err(db)?;
+            tx.execute(
                 "UPDATE pull_requests
                  SET state = 'closed', updated_at = ?1, last_activity_at = ?1
                  WHERE id = ?2",
                 params![&stamp, id.0],
             )
             .map_err(db)?;
-            conn.execute(
+            tx.execute(
                 "INSERT INTO pr_close_notes (pr_id, closed_at, comment_body)
                  VALUES (?1, ?2, NULL)
                  ON CONFLICT(pr_id) DO UPDATE SET closed_at = excluded.closed_at",
                 params![id.0, stamp],
             )
             .map_err(db)?;
+            tx.commit().map_err(db)?;
             Ok(())
         })
     }

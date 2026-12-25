@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { DismissedReviewChip } from "../slack/DismissedReviewChip";
 import { DismissedReviewsGroupChip } from "../slack/DismissedReviewsGroup";
-import type { ListRow, ProjectDto } from "../api";
+import { errorMessage, type ListRow, type ProjectDto } from "../api";
 import type { StackPlace } from "./stack";
 import { AlertIcon, ArchiveIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CommentIcon, DraftIcon, FunnelIcon, MoreIcon, SlackLogo, StackIcon } from "../icons";
 import { SearchField } from "./SearchField";
@@ -1301,7 +1301,7 @@ export function PrList({
       await onRename(projectId, editing.name.trim());
       setEditing(null);
     } catch (err) {
-      setEditing({ ...editing, error: err instanceof Error ? err.message : "Could not rename" });
+      setEditing({ ...editing, error: errorMessage(err) });
     } finally {
       commitRename.current = false;
     }

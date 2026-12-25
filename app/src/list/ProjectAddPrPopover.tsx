@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ListRow, ProjectDto } from "../api";
+import { errorMessage, type ListRow, type ProjectDto } from "../api";
 import { PlusIcon, SearchIcon } from "../icons";
 import { Tooltip } from "../Tooltip";
 import { plainText } from "../textInput";
@@ -104,7 +104,7 @@ export function ProjectAddPrPopover({ project, loadCandidates, onLinkPr }: Props
         })
         .catch((err: unknown) => {
           if (!cancel) {
-            setError(err instanceof Error ? err.message : String(err));
+            setError(errorMessage(err));
             setLoadedKey(requestKey);
           }
         });
@@ -134,7 +134,7 @@ export function ProjectAddPrPopover({ project, loadCandidates, onLinkPr }: Props
       setActiveIndex(0);
       inputRef.current?.focus();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setAddingId(null);
     }

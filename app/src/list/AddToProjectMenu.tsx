@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { ProjectDto } from "../api";
+import { errorMessage, type ProjectDto } from "../api";
 import { PlusIcon } from "../icons";
 import { Tooltip } from "../Tooltip";
 import { plainText } from "../textInput";
@@ -75,7 +75,7 @@ export function AddToProjectMenu({ projects, count, onPick, onCreate, onClose }:
     try {
       await onCreate(draft.name.trim());
     } catch (err) {
-      setDraft({ ...draft, busy: false, error: err instanceof Error ? err.message : String(err) });
+      setDraft({ ...draft, busy: false, error: errorMessage(err) });
     }
   }
 

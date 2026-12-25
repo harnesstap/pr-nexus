@@ -65,6 +65,11 @@ impl CancelHandle {
         self.0.notify_one();
     }
 
+    /// True when both handles cancel the same sign-in.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     async fn cancelled(&self) {
         self.0.notified().await;
     }
@@ -267,6 +272,13 @@ async fn respond(stream: &mut TcpStream, status: u16, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clone_is_the_same_handle_and_a_new_one_is_not() {
+        let first = CancelHandle::new();
+        assert!(first.same(&first.clone()));
+        assert!(!first.same(&CancelHandle::new()));
+    }
 
     #[test]
     fn redirect_must_be_loopback_with_a_port() {
