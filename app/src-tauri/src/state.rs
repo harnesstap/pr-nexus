@@ -1310,6 +1310,31 @@ pub fn registry_steps() -> Vec<SetupStep> {
     )
 }
 
+/// A channel-name lookup result and when it was made.
+#[derive(Debug, Clone)]
+pub struct NameEntry {
+    pub name: Option<String>,
+    pub at: std::time::Instant,
+}
+
+/// A PR's owner teams and blocked reason, valid for its head and base.
+#[derive(Debug, Clone)]
+pub struct OwnersEntry {
+    pub head_sha: String,
+    pub base_ref: String,
+    pub is_draft: bool,
+    pub checks: ChecksState,
+    pub at: std::time::Instant,
+    /// `Some` when readiness is blocked for a reason other than a draft or a failing check.
+    pub blocked: Option<String>,
+    pub teams: Vec<String>,
+    /// CODEOWNERS groups for this head. Empty when the file did not load.
+    pub groups: Vec<crate::commands::OwnerGroupDto>,
+    /// Full detail for the single-PR dialog. Absent when only the preview
+    /// fields were seeded.
+    pub detail: Option<crate::commands::PrDetail>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1758,29 +1783,4 @@ mod tests {
         assert_eq!(state.sync.lock().unwrap().reviews.state, "loading");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
-}
-
-/// A channel-name lookup result and when it was made.
-#[derive(Debug, Clone)]
-pub struct NameEntry {
-    pub name: Option<String>,
-    pub at: std::time::Instant,
-}
-
-/// A PR's owner teams and blocked reason, valid for its head and base.
-#[derive(Debug, Clone)]
-pub struct OwnersEntry {
-    pub head_sha: String,
-    pub base_ref: String,
-    pub is_draft: bool,
-    pub checks: ChecksState,
-    pub at: std::time::Instant,
-    /// `Some` when readiness is blocked for a reason other than a draft or a failing check.
-    pub blocked: Option<String>,
-    pub teams: Vec<String>,
-    /// CODEOWNERS groups for this head. Empty when the file did not load.
-    pub groups: Vec<crate::commands::OwnerGroupDto>,
-    /// Full detail for the single-PR dialog. Absent when only the preview
-    /// fields were seeded.
-    pub detail: Option<crate::commands::PrDetail>,
 }

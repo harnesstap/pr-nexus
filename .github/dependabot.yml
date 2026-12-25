@@ -1,25 +1,40 @@
 version: 2
+# `labels` replaces Dependabot's default labels. `no-changelog` skips the
+# Changie fragment guard in CI, as for the dependency PRs merged so far.
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
+    labels:
+      - dependencies
+      - rust
+      - no-changelog
     groups:
       cargo:
         patterns:
           - "*"
-  - package-ecosystem: npm
+  # The frontend locks with bun.lock and has no package-lock.json, which the
+  # npm ecosystem needs.
+  - package-ecosystem: bun
     directory: /app
     schedule:
       interval: weekly
+    labels:
+      - dependencies
+      - no-changelog
     groups:
-      npm:
+      bun:
         patterns:
           - "*"
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    labels:
+      - dependencies
+      - github_actions
+      - no-changelog
     groups:
       github-actions:
         patterns:

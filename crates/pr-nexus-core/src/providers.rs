@@ -120,79 +120,6 @@ impl ProviderRegistry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn github_and_slack_setup_order() {
-        let steps = ProviderRegistry::v1().setup_steps(VcsKind::GitHub, ChatKind::Slack);
-        assert_eq!(
-            steps,
-            vec![
-                SetupStep::ChooseVcs,
-                SetupStep::ChooseChat,
-                SetupStep::ConnectVcs,
-                SetupStep::ChooseVcsScope,
-                SetupStep::ConnectChat,
-                SetupStep::ChatMapping,
-                SetupStep::Done,
-            ]
-        );
-    }
-
-    #[test]
-    fn v1_offers_only_github_and_slack() {
-        let registry = ProviderRegistry::v1();
-        let vcs: Vec<_> = registry
-            .vcs
-            .iter()
-            .map(|descriptor| descriptor.kind)
-            .collect();
-        let chat: Vec<_> = registry
-            .chat
-            .iter()
-            .map(|descriptor| descriptor.kind)
-            .collect();
-        assert_eq!(vcs, vec![VcsKind::GitHub]);
-        assert_eq!(chat, vec![ChatKind::Slack]);
-        let steps = registry.setup_steps(VcsKind::GitLab, ChatKind::Discord);
-        assert_eq!(
-            steps,
-            vec![SetupStep::ChooseVcs, SetupStep::ChooseChat, SetupStep::Done]
-        );
-    }
-
-    #[test]
-    fn only_slack_steps_are_skippable() {
-        let skippable = [
-            SetupStep::ChooseVcs,
-            SetupStep::ChooseChat,
-            SetupStep::ConnectVcs,
-            SetupStep::ChooseVcsScope,
-            SetupStep::ConnectChat,
-            SetupStep::ChatMapping,
-            SetupStep::Done,
-        ];
-        for step in skippable {
-            assert_eq!(
-                step.is_skippable(),
-                matches!(step, SetupStep::ChatMapping | SetupStep::ConnectChat)
-            );
-        }
-    }
-
-    #[test]
-    fn slack_allows_multiple_accounts() {
-        let slack = ProviderRegistry::v1()
-            .chat
-            .iter()
-            .find(|descriptor| descriptor.kind == ChatKind::Slack)
-            .expect("slack descriptor");
-        assert!(slack.multi_account);
-    }
-}
-
 /// Which GitHub search bucket to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchBucket {
@@ -760,4 +687,77 @@ pub struct PostedMessage {
     pub permalink: Option<String>,
     /// Workspace domain taken from the permalink (`acme` for `acme.slack.com`).
     pub workspace: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_and_slack_setup_order() {
+        let steps = ProviderRegistry::v1().setup_steps(VcsKind::GitHub, ChatKind::Slack);
+        assert_eq!(
+            steps,
+            vec![
+                SetupStep::ChooseVcs,
+                SetupStep::ChooseChat,
+                SetupStep::ConnectVcs,
+                SetupStep::ChooseVcsScope,
+                SetupStep::ConnectChat,
+                SetupStep::ChatMapping,
+                SetupStep::Done,
+            ]
+        );
+    }
+
+    #[test]
+    fn v1_offers_only_github_and_slack() {
+        let registry = ProviderRegistry::v1();
+        let vcs: Vec<_> = registry
+            .vcs
+            .iter()
+            .map(|descriptor| descriptor.kind)
+            .collect();
+        let chat: Vec<_> = registry
+            .chat
+            .iter()
+            .map(|descriptor| descriptor.kind)
+            .collect();
+        assert_eq!(vcs, vec![VcsKind::GitHub]);
+        assert_eq!(chat, vec![ChatKind::Slack]);
+        let steps = registry.setup_steps(VcsKind::GitLab, ChatKind::Discord);
+        assert_eq!(
+            steps,
+            vec![SetupStep::ChooseVcs, SetupStep::ChooseChat, SetupStep::Done]
+        );
+    }
+
+    #[test]
+    fn only_slack_steps_are_skippable() {
+        let skippable = [
+            SetupStep::ChooseVcs,
+            SetupStep::ChooseChat,
+            SetupStep::ConnectVcs,
+            SetupStep::ChooseVcsScope,
+            SetupStep::ConnectChat,
+            SetupStep::ChatMapping,
+            SetupStep::Done,
+        ];
+        for step in skippable {
+            assert_eq!(
+                step.is_skippable(),
+                matches!(step, SetupStep::ChatMapping | SetupStep::ConnectChat)
+            );
+        }
+    }
+
+    #[test]
+    fn slack_allows_multiple_accounts() {
+        let slack = ProviderRegistry::v1()
+            .chat
+            .iter()
+            .find(|descriptor| descriptor.kind == ChatKind::Slack)
+            .expect("slack descriptor");
+        assert!(slack.multi_account);
+    }
 }

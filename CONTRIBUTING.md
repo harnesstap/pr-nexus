@@ -154,7 +154,7 @@ Linux and Windows are built in CI (Windows on tags and dispatch). They are not a
 
 `.github/workflows/nightly.yml` runs the same kind of checks after `cargo update` without `--locked`. It does not open issues and it does not push the updated lockfile. Its cron is `47 6 * * *`, offset from CI's `17 6 * * *`.
 
-Dependabot opens weekly grouped updates for Cargo, the `app/` Bun lockfile, and GitHub Actions.
+Dependabot opens weekly grouped updates for Cargo, the `app/` Bun lockfile (`package-ecosystem: bun`), and GitHub Actions. Its pull requests carry the `no-changelog` label.
 
 ## Branch ruleset
 
