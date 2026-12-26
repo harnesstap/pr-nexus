@@ -133,7 +133,8 @@ interface Props {
   /** Opens the project dialog (rules, linked PRs) from the section ⋯ menu. */
   onEditProject: (id: number) => void;
   /** Manual links from dropping rows on a project section, or "Add to project". */
-  onLinkPrs: (projectId: number, prIds: number[]) => Promise<void> | void;
+  /** Resolves `false` when the PRs were not linked; the screen shows why. */
+  onLinkPrs: (projectId: number, prIds: number[]) => Promise<boolean | void> | boolean | void;
   onLinkCandidates?: (projectId: number, query: string, limit: number) => Promise<ListRow[]>;
   /** "Add to project → New project from selection…"; rejects with the reason. */
   onCreateProjectWithPrs: (name: string, prIds: number[]) => Promise<void>;

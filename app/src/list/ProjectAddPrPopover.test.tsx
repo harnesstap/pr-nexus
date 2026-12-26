@@ -69,4 +69,17 @@ describe("ProjectAddPrPopover", () => {
     await waitFor(() => expect(onLinkPr).toHaveBeenCalledWith(1, 11));
     await waitFor(() => expect(screen.queryByText("Update invoice export")).not.toBeInTheDocument());
   });
+
+  it("keeps a candidate listed when linking it failed", async () => {
+    const rows = [makeRow(10, 42, "Fix webhook retries")];
+    const onLinkPr = vi.fn(async () => false);
+
+    render(<ProjectAddPrPopover project={project} loadCandidates={async () => rows} onLinkPr={onLinkPr} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add PR" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add Fix webhook retries" }));
+    await waitFor(() => expect(onLinkPr).toHaveBeenCalledWith(1, 10));
+    expect(await screen.findByRole("button", { name: "Add Fix webhook retries" })).toBeEnabled();
+    expect(screen.getByText("Fix webhook retries")).toBeInTheDocument();
+  });
 });
