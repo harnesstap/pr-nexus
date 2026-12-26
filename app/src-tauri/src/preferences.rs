@@ -334,9 +334,7 @@ impl update::HttpGet for GithubGet {
 #[tauri::command]
 pub async fn check_update(app: Shared<'_>) -> Result<Option<update::UpdateInfo>, AppError> {
     let state = app.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || Ok(check_update_blocking(&state)))
-        .await
-        .map_err(|err| AppError::new("internal", err.to_string()))?
+    blocking::run(move || Ok(check_update_blocking(&state))).await
 }
 
 fn check_update_blocking(state: &AppState) -> Option<update::UpdateInfo> {

@@ -1140,6 +1140,11 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
     }
   }
 
+  /** Opens `url` in the browser; a link the app refuses shows why. */
+  function openLink(url: string) {
+    api.openExternal(url).catch((err: unknown) => setError(errorMessage(err)));
+  }
+
   async function removeProject(id: number) {
     setError(null);
     try {
@@ -1165,11 +1170,14 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
     }
   }
 
-  async function linkPrs(projectId: number, prIds: number[]) {
+  /** Links `prIds` to the project; resolves whether the link was saved. */
+  async function linkPrs(projectId: number, prIds: number[]): Promise<boolean> {
     setError(null);
     const name = projects.find((project) => project.id === projectId)?.name ?? "project";
+    let linked = false;
     try {
       const outcome = await api.linkPrs(projectId, prIds);
+      linked = true;
       await reload();
       const count = prCount(prIds.length);
       setNotice(
@@ -1181,6 +1189,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
     } catch (err) {
       setError(errorMessage(err));
     }
+    return linked;
   }
 
   async function undoLinkPrs(projectId: number, name: string, undo: ReplacedLinkDto[]) {
@@ -1251,7 +1260,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
               checked={orgs.includes(org)}
               needsSso={boot.orgs_needing_sso.includes(org)}
               onToggle={() => setOrgs((current) => (current.includes(org) ? current.filter((item) => item !== org) : [...current, org]))}
-              onOpen={(url) => void api.openExternal(url)}
+              onOpen={openLink}
             />
           </li>
         ))}
@@ -1610,7 +1619,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
             />
           </section>
         ) : viewKey === "bumps_due" && isBumpQueueQuery(sidebarQuery) ? (
-          <BumpQueue api={api} onOpen={(url) => void api.openExternal(url)} onNotice={setNotice} onChanged={() => setDueTick((value) => value + 1)} />
+          <BumpQueue api={api} onOpen={openLink} onNotice={setNotice} onChanged={() => setDueTick((value) => value + 1)} />
         ) : needsOrgs ? (
           <section className="max-w-xl px-6 py-8">{orgPicker()}</section>
         ) : listState.phase === "loading" ? (
@@ -1683,7 +1692,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                   setSettingsTab("github");
                   setViewKey("settings");
                 }}
-                onOpen={(url) => void api.openExternal(url)}
+                onOpen={openLink}
                 onRename={async (id, name) => {
                   await api.renameProject(id, name);
                   await reload();
@@ -1730,7 +1739,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                 ephemeral={detailRow.id === 0}
                 previewOverview={detailRow.id === 0 ? linkOverview : null}
                 onClose={closeDetail}
-                onOpen={(url) => void api.openExternal(url)}
+                onOpen={openLink}
                 onRequestReview={detailRow.id === 0 ? undefined : () => setReviewRow(detailRow)}
                 onNotice={(text) => setNotice({ text })}
                 onDraftChange={changeDraft}
@@ -1798,7 +1807,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
           >
             {notice.text}
             {notice.link && (
-              <button type="button" className="text-violet-300 underline" onClick={() => void api.openExternal(notice.link!)}>
+              <button type="button" className="text-violet-300 underline" onClick={() => openLink(notice.link!)}>
                 Open ↗
               </button>
             )}
@@ -1832,7 +1841,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
               changeDraft(id, false);
               changeDraft(id, "saved");
             }}
-            onOpen={(url) => void api.openExternal(url)}
+            onOpen={openLink}
             onSent={(slack) => {
               setReviewRow(null);
               setVersion((value) => value + 1);
@@ -1848,7 +1857,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
             review={rereview.review}
             workspaces={boot.slack_workspaces}
             onClose={() => setRereview(null)}
-            onOpen={(url) => void api.openExternal(url)}
+            onOpen={openLink}
             onSent={(sent) => {
               setRereview(null);
               setVersion((value) => value + 1);
@@ -1869,7 +1878,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
             reviews={bulkRereview.reviews}
             workspaces={boot.slack_workspaces}
             onClose={() => setBulkRereview(null)}
-            onOpen={(url) => void api.openExternal(url)}
+            onOpen={openLink}
             onChanged={() => setVersion((value) => value + 1)}
             onSent={(toast) => {
               setBulkRereview(null);
@@ -1899,7 +1908,7 @@ export function ListScreen({ api, boot, onBoot, onRerunSetup, onSwitchProfile, o
                 setBulkSummary(null);
               }
             }}
-            onOpen={(url) => void api.openExternal(url)}
+            onOpen={openLink}
             onSent={(done) => {
               setBulkSummary(bulkToast(done));
               setVersion((value) => value + 1);
