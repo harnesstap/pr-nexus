@@ -468,6 +468,14 @@ test("details open beside the list, follow the clicked row, and close on Esc", a
   await waitFor(() => expect(screen.queryByTestId("detail-panel")).not.toBeInTheDocument());
 });
 
+test("a link the app refuses to open says why instead of doing nothing", async () => {
+  const fake = api([], [listRow(1, "Migrate login")]);
+  fake.openExternal = () => Promise.reject({ code: "validation", message: "That link cannot be opened" });
+  render(<ListScreen api={fake} boot={boot} onBoot={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open Migrate login on GitHub" }));
+  expect(await screen.findByText("That link cannot be opened")).toBeInTheDocument();
+});
+
 test("a pull request opened from a notification is marked read like a clicked one", async () => {
   const unread = { ...listRow(1, "Migrate login"), unread: true };
   const fake = api([], [unread]);

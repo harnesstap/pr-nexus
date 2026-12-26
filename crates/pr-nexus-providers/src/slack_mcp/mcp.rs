@@ -42,6 +42,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How far back the send-result recovery reads the channel.
 const RECOVERY_WINDOW: Duration = Duration::from_secs(60);
+/// How many thread messages the recovery of a lost reply reads.
+const RECOVERY_THREAD_LIMIT: u32 = 50;
 
 /// One MCP tool call, blocking. Lets the provider be tested without a server.
 pub trait ToolCaller: Send + Sync {
@@ -467,13 +469,24 @@ impl SlackMcpChatProvider {
     }
 
     /// Find a message just sent: my newest message in the channel from the
-    /// last [`RECOVERY_WINDOW`] whose text matches (§7.11).
+    /// last [`RECOVERY_WINDOW`] whose text matches (§7.11). A thread reply
+    /// that was not broadcast is not in the channel history, so a reply not
+    /// found there is looked for in its thread.
     fn recover(&self, message: &OutgoingMessage<'_>) -> Option<PostedMessage> {
         let oldest = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()?
             .saturating_sub(RECOVERY_WINDOW)
             .as_secs();
+        self.recover_from_channel(message, oldest)
+            .or_else(|| self.recover_from_thread(message, oldest))
+    }
+
+    fn recover_from_channel(
+        &self,
+        message: &OutgoingMessage<'_>,
+        oldest: u64,
+    ) -> Option<PostedMessage> {
         let mut args = JsonObject::new();
         args.insert("channel_id".into(), json!(message.channel_id));
         args.insert("oldest".into(), json!(format!("{oldest}.000000")));
@@ -487,14 +500,47 @@ impl SlackMcpChatProvider {
             .filter(|read| read.user_id.as_deref() == Some(self.user.id.as_str()))
             .filter(|read| schema::same_message(message.text, &read.text))
             .max_by(|a, b| a.ts.cmp(&b.ts))?;
-        Some(PostedMessage {
-            channel_id: message.channel_id.to_owned(),
-            ts: found.ts,
-            thread_ts: message.thread_ts.map(str::to_owned),
-            permalink: None,
-            workspace: None,
-        })
+        Some(recovered(message, found.ts))
     }
+
+    /// My newest reply in the message's thread, sent at or after `oldest`
+    /// (Unix seconds), whose text matches.
+    fn recover_from_thread(
+        &self,
+        message: &OutgoingMessage<'_>,
+        oldest: u64,
+    ) -> Option<PostedMessage> {
+        let root = message.thread_ts?;
+        let args = read_thread_arguments(message.channel_id, root, RECOVERY_THREAD_LIMIT);
+        let output = self.caller.call(READ_THREAD, args).ok()?;
+        if output.is_error {
+            return None;
+        }
+        let found = schema::parse_read_thread(&output)
+            .messages
+            .into_iter()
+            .filter(|read| read.ts != root)
+            .filter(|read| read.user_id.as_deref() == Some(self.user.id.as_str()))
+            .filter(|read| ts_seconds(&read.ts).is_some_and(|secs| secs >= oldest))
+            .filter(|read| schema::same_message(message.text, &read.text))
+            .max_by(|a, b| a.ts.cmp(&b.ts))?;
+        Some(recovered(message, found.ts))
+    }
+}
+
+fn recovered(message: &OutgoingMessage<'_>, ts: String) -> PostedMessage {
+    PostedMessage {
+        channel_id: message.channel_id.to_owned(),
+        ts,
+        thread_ts: message.thread_ts.map(str::to_owned),
+        permalink: None,
+        workspace: None,
+    }
+}
+
+/// The whole seconds of a Slack `ts` such as `1700000000.000100`.
+fn ts_seconds(ts: &str) -> Option<u64> {
+    ts.split('.').next()?.parse().ok()
 }
 
 /// `slack_read_thread` arguments: the first `limit` messages of a thread.
@@ -713,6 +759,8 @@ mod tests {
         calls: Mutex<Vec<(String, JsonObject)>>,
         reply: ToolOutput,
         read: Option<ToolOutput>,
+        /// The `slack_read_thread` result; `None` fails as offline.
+        thread: Option<ToolOutput>,
         /// The send fails as a lost connection would.
         send_lost: bool,
     }
@@ -726,6 +774,12 @@ mod tests {
             if tool == READ_CHANNEL {
                 return self
                     .read
+                    .clone()
+                    .ok_or_else(|| ProviderError::Network("offline".into()));
+            }
+            if tool == READ_THREAD && self.thread.is_some() {
+                return self
+                    .thread
                     .clone()
                     .ok_or_else(|| ProviderError::Network("offline".into()));
             }
@@ -748,6 +802,7 @@ mod tests {
             calls: Mutex::new(Vec::new()),
             reply,
             read,
+            thread: None,
             send_lost: false,
         });
         let user = ChatUser {
@@ -942,6 +997,7 @@ mod tests {
             calls: Mutex::new(Vec::new()),
             reply: text("unused"),
             read,
+            thread: None,
             send_lost: true,
         });
         let user = ChatUser {
@@ -977,6 +1033,75 @@ mod tests {
             matches!(&err, ProviderError::Network(text) if text.contains("may have been posted")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn a_lost_thread_reply_is_found_in_its_thread() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let bump = "Still looking for a review on https://github.com/acme/web/pull/1";
+        let body = format!(
+            "=== THREAD PARENT MESSAGE ===\nFrom: me (U0ME)\nMessage TS: 1700000000.000100\nReview https://github.com/acme/web/pull/1\n\n\
+             --- Reply 1 of 3 ---\nFrom: me (U0ME)\nMessage TS: 1700000300.000200\n{bump}\n\n\
+             --- Reply 2 of 3 ---\nFrom: other (U0OTHER)\nMessage TS: {now}.000300\n{bump}\n\n\
+             --- Reply 3 of 3 ---\nFrom: me (U0ME)\nMessage TS: {now}.000400\n{bump}\n"
+        );
+        let thread = text(&json!({ "messages": body }).to_string());
+        let fake = Arc::new(Fake {
+            calls: Mutex::new(Vec::new()),
+            reply: text("unused"),
+            read: Some(text(r#"{"messages":""}"#)),
+            thread: Some(thread),
+            send_lost: true,
+        });
+        let user = ChatUser {
+            id: "U0ME".into(),
+            name: "me".into(),
+        };
+        let slack = SlackMcpChatProvider::new(Box::new(fake.clone()), AccountId(7), user);
+        let reply = OutgoingMessage {
+            channel_id: "C0TEAM",
+            text: bump,
+            thread_ts: Some("1700000000.000100"),
+            reply_broadcast: false,
+            unfurl_app_links: false,
+        };
+
+        let posted = slack.post(&reply).unwrap();
+        assert_eq!(posted.ts, format!("{now}.000400"));
+        assert_eq!(posted.thread_ts.as_deref(), Some("1700000000.000100"));
+        let calls = fake.calls.lock().unwrap();
+        let tools: Vec<_> = calls.iter().map(|c| c.0.clone()).collect();
+        assert_eq!(tools, vec![SEND_MESSAGE, READ_CHANNEL, READ_THREAD]);
+        assert_eq!(
+            Value::Object(calls[2].1.clone()),
+            json!({"channel_id": "C0TEAM", "message_ts": "1700000000.000100", "limit": 50})
+        );
+        drop(calls);
+
+        // Only an older copy of the same bump: the send stays failed.
+        let old = text(
+            &json!({ "messages": format!("=== THREAD PARENT MESSAGE ===\nFrom: me (U0ME)\nMessage TS: 1700000000.000100\nReview\n\n--- Reply 1 of 1 ---\nFrom: me (U0ME)\nMessage TS: 1700000300.000200\n{bump}\n") })
+                .to_string(),
+        );
+        let fake = Arc::new(Fake {
+            calls: Mutex::new(Vec::new()),
+            reply: text("unused"),
+            read: Some(text(r#"{"messages":""}"#)),
+            thread: Some(old),
+            send_lost: true,
+        });
+        let user = ChatUser {
+            id: "U0ME".into(),
+            name: "me".into(),
+        };
+        let slack = SlackMcpChatProvider::new(Box::new(fake), AccountId(7), user);
+        assert!(matches!(
+            slack.post(&reply).unwrap_err(),
+            ProviderError::Network(text) if text.contains("may have been posted")
+        ));
     }
 
     #[test]

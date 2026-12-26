@@ -480,6 +480,26 @@ async fn an_extra_host_is_allowed_on_the_same_port_and_the_token_stays_required(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn concurrent_first_uses_share_one_stored_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::for_tests(&dir.path().join("test.db"), true));
+    let control = Arc::new(McpControl::new(state.clone(), None).unwrap());
+    let calls: Vec<_> = (0..8)
+        .map(|_| {
+            let control = Arc::clone(&control);
+            tokio::spawn(async move { control.token().await.unwrap() })
+        })
+        .collect();
+    let mut tokens = Vec::new();
+    for call in calls {
+        tokens.push(call.await.unwrap());
+    }
+    assert!(tokens.iter().all(|token| token == &tokens[0]), "{tokens:?}");
+    let stored = super::token::ensure(&state.vault.global()).unwrap();
+    assert_eq!(stored, tokens[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_regenerated_token_replaces_the_old_one_live() {
     let h = harness().await;
     h.control.regenerate().await.unwrap();

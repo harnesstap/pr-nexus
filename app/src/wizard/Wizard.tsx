@@ -506,7 +506,7 @@ export function Wizard({ api, boot, onFinished, onCancel, cancelLabel }: Props) 
                         current.includes(org) ? current.filter((item) => item !== org) : [...current, org],
                       )
                     }
-                    onOpen={(url) => void api.openExternal(url)}
+                    onOpen={(url) => api.openExternal(url).catch((err: unknown) => setError(errorMessage(err)))}
                   />
                 </li>
               ))}

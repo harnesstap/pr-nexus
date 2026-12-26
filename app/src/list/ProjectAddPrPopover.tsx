@@ -12,7 +12,8 @@ const POPOVER_WIDTH = 384;
 interface Props {
   project: ProjectDto;
   loadCandidates: (projectId: number, query: string, limit: number) => Promise<ListRow[]>;
-  onLinkPr: (projectId: number, prId: number) => Promise<void> | void;
+  /** `false` means the PR was not linked and the caller already said why. */
+  onLinkPr: (projectId: number, prId: number) => Promise<boolean | void> | boolean | void;
 }
 
 /**
@@ -125,7 +126,9 @@ export function ProjectAddPrPopover({ project, loadCandidates, onLinkPr }: Props
     setAddingId(row.id);
     setError(null);
     try {
-      await onLinkPr(project.id, row.id);
+      if ((await onLinkPr(project.id, row.id)) === false) {
+        return;
+      }
       setAddedIds((current) => {
         const next = new Set(current);
         next.add(row.id);

@@ -1,7 +1,7 @@
 //! Starts and stops the server from Settings, without an app restart, and
 //! the commands the Settings section calls.
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use pr_nexus_core::store::AuditOutcome;
 use serde::Serialize;
@@ -47,6 +47,12 @@ pub struct McpControl {
     shared: Arc<Shared>,
     running: Mutex<Option<Running>>,
     status: RwLock<McpStatus>,
+    /// Held while the settings are read or saved and cached, so a slow
+    /// read cannot put older settings over a save made meanwhile.
+    settings_io: Arc<StdMutex<()>>,
+    /// Held while the token is created or replaced, so two first uses
+    /// cannot each store a different token.
+    token_io: Mutex<()>,
 }
 
 impl McpControl {
@@ -81,6 +87,8 @@ impl McpControl {
             }),
             running: Mutex::new(None),
             status: RwLock::new(McpStatus::default()),
+            settings_io: Arc::new(StdMutex::new(())),
+            token_io: Mutex::new(()),
         })
     }
 
@@ -97,9 +105,8 @@ impl McpControl {
     /// as the send tool defaults set when the first Slack workspace is
     /// connected. A read failure keeps the cached settings.
     pub fn reload_settings(&self) {
-        match config::load(&self.shared.state.store) {
-            Ok(settings) => *self.shared.settings.write().expect("mcp settings") = settings,
-            Err(err) => tracing::warn!(error = %err, "could not reload the MCP settings"),
+        if let Err(err) = load_settings(&self.shared, &self.settings_io) {
+            tracing::warn!(error = %err, "could not reload the MCP settings");
         }
     }
 
@@ -120,23 +127,34 @@ impl McpControl {
     /// policy is the active profile's after a switch and a save from
     /// Settings does not carry the previous one over.
     pub async fn current_view(&self) -> Result<McpView, AppError> {
-        let state = Arc::clone(&self.shared.state);
-        let settings = blocking::run(move || config::load(&state.store)).await?;
-        *self.shared.settings.write().expect("mcp settings") = settings;
+        let shared = Arc::clone(&self.shared);
+        let io = Arc::clone(&self.settings_io);
+        blocking::run(move || load_settings(&shared, &io)).await?;
         Ok(self.view())
     }
 
     /// Saves `settings` and brings the server in line with them.
     pub async fn update(&self, settings: McpSettings) -> Result<McpView, AppError> {
-        let state = Arc::clone(&self.shared.state);
-        let saved = blocking::run(move || config::save(&state.store, &settings)).await?;
-        *self.shared.settings.write().expect("mcp settings") = saved;
+        let shared = Arc::clone(&self.shared);
+        let io = Arc::clone(&self.settings_io);
+        blocking::run(move || {
+            let _io = io.lock().expect("mcp settings io");
+            let saved = config::save(&shared.state.store, &settings)?;
+            *shared.settings.write().expect("mcp settings") = saved;
+            Ok(())
+        })
+        .await?;
         self.apply().await;
         Ok(self.view())
     }
 
     /// The token, created on first use.
     pub async fn token(&self) -> Result<String, AppError> {
+        let current = self.shared.token.read().expect("mcp token").clone();
+        if !current.is_empty() {
+            return Ok(current);
+        }
+        let _io = self.token_io.lock().await;
         let current = self.shared.token.read().expect("mcp token").clone();
         if !current.is_empty() {
             return Ok(current);
@@ -149,6 +167,7 @@ impl McpControl {
 
     /// A new token; the running server rejects the old one at once.
     pub async fn regenerate(&self) -> Result<McpView, AppError> {
+        let _io = self.token_io.lock().await;
         let state = Arc::clone(&self.shared.state);
         let token = blocking::run(move || token::regenerate(&state.vault.global())).await?;
         *self.shared.token.write().expect("mcp token") = token;
@@ -355,6 +374,15 @@ impl McpControl {
     fn set_status(&self, status: McpStatus) {
         *self.status.write().expect("mcp status") = status;
     }
+}
+
+/// Reads the saved settings into the cache under `io` (see
+/// `McpControl::settings_io`).
+fn load_settings(shared: &Shared, io: &StdMutex<()>) -> Result<(), AppError> {
+    let _io = io.lock().expect("mcp settings io");
+    let settings = config::load(&shared.state.store)?;
+    *shared.settings.write().expect("mcp settings") = settings;
+    Ok(())
 }
 
 /// Settings, server status and the masked token.

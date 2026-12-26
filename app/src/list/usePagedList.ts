@@ -36,7 +36,13 @@ export function usePagedList(loadPage: (request: PageRequest) => Promise<PageDto
   // The cursor a next-page request is reading from, if any.
   const [moreFrom, setMoreFrom] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // A next-page cursor whose request failed; not read again on its own
+  // until the next first-page answer, so a failing page cannot loop.
+  const [stalled, setStalled] = useState<string | null>(null);
   const seq = useRef(0);
+  // First-page answers so far: a next page started before one landed
+  // continues a list that is gone.
+  const landed = useRef(0);
   const loaded = useRef(0);
   const nowRef = useRef(now);
   useEffect(() => {
@@ -66,19 +72,31 @@ export function usePagedList(loadPage: (request: PageRequest) => Promise<PageDto
         if (mine !== seq.current) {
           return;
         }
+        landed.current += 1;
         const { entries: rows, ...rest } = next;
         loaded.current = rows.length;
         setEntries((current) => reuseUnchanged(current, rows));
         setPage(rest);
         setError(null);
         setMoreFrom(null);
+        setStalled(null);
         setAnswered(want);
       })
       .catch((err: unknown) => {
         if (mine !== seq.current) {
           return;
         }
+        landed.current += 1;
+        if (fresh) {
+          // The rows on screen answer other params; do not pass them off
+          // as this answer.
+          loaded.current = 0;
+          setEntries([]);
+          setPage(null);
+        }
         setError(errorMessage(err));
+        setMoreFrom(null);
+        setStalled(null);
         setAnswered(want);
       });
   }, [loadPage, want, version, request]);
@@ -86,15 +104,17 @@ export function usePagedList(loadPage: (request: PageRequest) => Promise<PageDto
   const cursor = page?.next_cursor ?? null;
   const loadingMore = moreFrom !== null && moreFrom === cursor;
   const loadMore = useCallback(() => {
-    if (!cursor || loadingMore || pending) {
+    if (!cursor || loadingMore || pending || cursor === stalled) {
       return;
     }
     const mine = seq.current;
+    const answers = landed.current;
+    const stale = () => mine !== seq.current || answers !== landed.current;
     setMoreFrom(cursor);
     const done = () => setMoreFrom((current) => (current === cursor ? null : current));
     loadPage(request(cursor, PAGE_SIZE))
       .then((next) => {
-        if (mine !== seq.current) {
+        if (stale()) {
           done();
           return;
         }
@@ -107,8 +127,13 @@ export function usePagedList(loadPage: (request: PageRequest) => Promise<PageDto
         setPage(rest);
         done();
       })
-      .catch(done);
-  }, [cursor, loadingMore, pending, loadPage, request]);
+      .catch(() => {
+        if (!stale()) {
+          setStalled(cursor);
+        }
+        done();
+      });
+  }, [cursor, loadingMore, pending, stalled, loadPage, request]);
 
   const retry = useCallback(() => {
     setAttempt((value) => value + 1);

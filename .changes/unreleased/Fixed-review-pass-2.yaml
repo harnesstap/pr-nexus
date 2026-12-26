@@ -1,0 +1,3 @@
+kind: Fixed
+body: "A link the app refuses to open now says why instead of doing nothing; Add PR keeps a pull request in its list when linking it failed; a bump reply lost on a dropped connection is found in its thread, so a retry does not post it twice; two first uses of the agent token no longer store different tokens; and the list no longer repeats or skips rows when a sync lands during scrolling, stops re-reading a page that keeps failing, and shows the error when a new search fails instead of the previous results."
+time: 2026-12-25T05:00:00Z
