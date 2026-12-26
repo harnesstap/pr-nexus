@@ -165,6 +165,8 @@ pub fn client_secret_key(client_id: &str) -> String {
 /// rmcp and reqwest 0.13 are built without a default TLS provider, so the
 /// process installs `ring` once. Repeated calls are harmless.
 pub fn install_tls_provider() {
+    // rustls 0.23.48 deprecates it for lacking post-quantum key exchange; ring has no other public constructor.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
