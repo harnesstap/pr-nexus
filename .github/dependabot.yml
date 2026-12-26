@@ -1,6 +1,15 @@
 version: 2
 # `labels` replaces Dependabot's default labels. `no-changelog` skips the
 # Changie fragment guard in CI, as for the dependency PRs merged so far.
+#
+# Groups take minor and patch updates only, so each major update gets its own
+# pull request. A dependency joins the first group it matches, so the `tauri`
+# groups come first. Tauri's build rejects @tauri-apps packages whose
+# major.minor differs from the tauri crates, so the two `tauri` pull requests
+# (cargo and bun) fail CI alone; land them as one change. A multi-ecosystem
+# group could hold both, but it needs cargo and bun entries of its own (with
+# `patterns`), and Dependabot does not allow two entries for the same
+# ecosystem and directory.
 updates:
   - package-ecosystem: cargo
     directory: /
@@ -11,9 +20,19 @@ updates:
       - rust
       - no-changelog
     groups:
+      tauri:
+        patterns:
+          - "tauri"
+          - "tauri-*"
+        update-types:
+          - minor
+          - patch
       cargo:
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
   # The frontend locks with bun.lock and has no package-lock.json, which the
   # npm ecosystem needs.
   - package-ecosystem: bun
@@ -24,9 +43,18 @@ updates:
       - dependencies
       - no-changelog
     groups:
+      tauri:
+        patterns:
+          - "@tauri-apps/*"
+        update-types:
+          - minor
+          - patch
       bun:
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
   - package-ecosystem: github-actions
     directory: /
     schedule:

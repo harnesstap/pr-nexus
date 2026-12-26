@@ -154,7 +154,7 @@ Linux and Windows are built in CI (Windows on tags and dispatch). They are not a
 
 `.github/workflows/nightly.yml` runs the same kind of checks after `cargo update` without `--locked`. It does not open issues and it does not push the updated lockfile. Its cron is `47 6 * * *`, offset from CI's `17 6 * * *`.
 
-Dependabot opens weekly grouped updates for Cargo, the `app/` Bun lockfile (`package-ecosystem: bun`), and GitHub Actions. Its pull requests carry the `no-changelog` label.
+Dependabot opens weekly grouped updates for Cargo, the `app/` Bun lockfile (`package-ecosystem: bun`), and GitHub Actions. Its pull requests carry the `no-changelog` label. Cargo and Bun groups take minor and patch updates only; each major update comes as its own pull request. Tauri crates and `@tauri-apps/*` packages have their own `tauri` group in each ecosystem: each `tauri` pull request fails CI alone, since Tauri's build rejects mismatched major.minor versions, so land the two as one change.
 
 ## Branch ruleset
 
