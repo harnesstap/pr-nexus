@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api, ListRow, OwnerGroup, PrDetail, ReviewPreview, ReviewTarget, SlackIndicator, SlackWorkspace, TargetChoice } from "../api";
 import { channelLabel, errorMessage, isSendable } from "../api";
-import { firstSendableChoice, pendingOwnerTeams, rankTargetChoices, suggestionTeams } from "./pendingOwners";
+import { firstSendableChoice, pendingOwnerTeams, rankTargetChoices, suggestionTeams, unmappedPendingTeams } from "./pendingOwners";
 import { beginDraftFlip, draftPhase, offerPreviewDraft, settleDraftCall, settleDraftFlip, takeGeneration, useDraftRecord, type DraftPhase } from "../detail/draftRecord";
 import { Tooltip } from "../Tooltip";
 import { plainText } from "../textInput";
@@ -11,7 +11,7 @@ import { DraftWarning } from "./DraftWarning";
 import { noteMarkedReady, resyncAfterFailedSend } from "./readyOnSend";
 import { PendingChecksNote, pendingChecksMessage } from "./pendingChecks";
 import { Mrkdwn } from "./mrkdwn";
-import { CheckNotes, GroupedRequest, needsGroupSends, withNote } from "./OwnerGroups";
+import { CheckNotes, GroupedRequest, needsGroupSends, teamLabel, withNote } from "./OwnerGroups";
 import { peekReviewPrefetch } from "./reviewPrefetch";
 import { TargetCombobox } from "./TargetCombobox";
 import { expiredSignIn } from "./workspaces";
@@ -97,6 +97,8 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
   const [error, setError] = useState<string | null>(null);
   /** Why no channel is suggested, in plain words (owners or channels failed to load). */
   const [hint, setHint] = useState<string | null>(null);
+  /** Teams still to review that have no Slack channel mapped, while another team's channel is suggested. */
+  const [unmapped, setUnmapped] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState("");
   /** The send went through but its link is unknown: never offer a resend. */
@@ -258,6 +260,7 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
       setTeams(wanted);
       const ranked = rankTargetChoices(found, pendingOwnerTeams(wanted, evidence));
       setChoices(ranked);
+      setUnmapped(unmappedPendingTeams(ranked, wanted, evidence));
       // Preselect only a channel with a real ID: a name-only mapping is a
       // suggestion to search for, never a target to preview (§7.11).
       // Prefer a team that still needs a review over one that already approved.
@@ -456,6 +459,10 @@ export function ReviewDialog({ api, row, onClose, onSent, onOpen, onReady, onNot
               <p className="text-xs text-slate-400">{hint}</p>
             ) : choices.length === 0 ? (
               <p className="text-xs text-slate-400">No mapped channel for this PR's teams. Search for one above.</p>
+            ) : !target && unmapped.length > 0 ? (
+              <p className="text-xs text-slate-400">
+                No Slack channel mapped for {unmapped.map(teamLabel).join(", ")}, still to review. Search for one above, or add it in Settings → Mappings.
+              </p>
             ) : (
               !target &&
               choices.some((choice) => choice.source === "unresolved") && (

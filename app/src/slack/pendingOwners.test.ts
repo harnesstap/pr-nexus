@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { TargetChoice } from "../api";
-import { firstSendableChoice, preferPendingOwnerTeams, rankTargetChoices, suggestionTeams } from "./pendingOwners";
+import { firstSendableChoice, preferPendingOwnerTeams, rankTargetChoices, suggestionTeams, unmappedPendingTeams } from "./pendingOwners";
 
 const teamA: TargetChoice = {
   target: { workspace: "acme", channel_id: "C0ACME0001", channel_name: "acme-team-a" },
@@ -80,4 +80,14 @@ test("when every team approved, the first sendable channel stays the default", (
 test("an unresolved pending mapping is not replaced by an approved team's channel", () => {
   const unresolved: TargetChoice = { ...teamB, source: "unresolved", target: { ...teamB.target, channel_id: "" } };
   expect(firstSendableChoice([teamA, unresolved], ["acme/team-a", "acme/team-b"], { approved_teams: ["acme/team-a"] })).toBeUndefined();
+});
+
+test("only a pending team that no choice lists is reported as unmapped", () => {
+  const teams = ["acme/team-a", "@Acme/team-b"];
+  const approved = { approved_teams: ["acme/team-a"] };
+  const unresolved: TargetChoice = { ...teamB, source: "unresolved", target: { ...teamB.target, channel_id: "" } };
+  expect(unmappedPendingTeams([teamA], teams, approved)).toEqual(["@Acme/team-b"]);
+  expect(unmappedPendingTeams([teamA, teamB], teams, approved)).toEqual([]);
+  expect(unmappedPendingTeams([teamA, unresolved], teams, approved)).toEqual([]);
+  expect(unmappedPendingTeams([teamB], teams, { approved_teams: teams })).toEqual([]);
 });

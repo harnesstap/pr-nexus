@@ -639,6 +639,39 @@ test("opening the dialog preselects the pending code-owner channel when another 
   expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
 });
 
+test("a pending team without a mapped channel is named, and the approved team's channel is not preselected", async () => {
+  const teamA: TargetChoice = {
+    target: { workspace: "acme", channel_id: "C0ACME0001", channel_name: "acme-team-a" },
+    teams: ["@acme/team-a"],
+    source: "mapping",
+  };
+  const previewed: ReviewTarget[] = [];
+  const { api } = fake({
+    prDetail: () =>
+      Promise.resolve({
+        mandatory_teams: [],
+        candidate_teams: ["@acme/team-a", "@acme/team-b"],
+        approved_teams: ["@acme/team-a"],
+        requested_teams: ["@acme/team-b"],
+        owner_groups: [
+          { id: "line-a", pattern: "/billing/", teams: ["@acme/team-a"], users: [], satisfied: true },
+          { id: "line-b", pattern: "*", teams: ["@acme/team-b"], users: [], satisfied: false },
+        ],
+      } as unknown as PrDetail),
+    reviewTargets: () => Promise.resolve([teamA]),
+    reviewPreview: (_id, target) => {
+      previewed.push(target);
+      return Promise.reject({ kind: "validation", message: "not expected" });
+    },
+    searchSlackTargets: () => Promise.resolve([]),
+  });
+  render(<ReviewDialog api={api} row={row} onClose={() => undefined} onOpen={() => undefined} onSent={() => undefined} />);
+  expect(await screen.findByText(/No Slack channel mapped for @acme\/team-b, still to review\./)).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Channel or person" })).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Send request" })).toBeDisabled();
+  expect(previewed).toEqual([]);
+});
+
 test("a mapping without a channel ID never prefills '#' or shows an ID error; picking it searches by name", async () => {
   const searched: string[] = [];
   const previewed: ReviewTarget[] = [];
