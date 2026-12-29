@@ -84,6 +84,19 @@ export function rankTargetChoices(choices: TargetChoice[], pendingTeams: string[
 }
 
 /**
+ * Pending teams that no choice lists, once another team is already covered.
+ * They have no Slack channel mapped, so {@link firstSendableChoice} finds nothing for them.
+ */
+export function unmappedPendingTeams(choices: TargetChoice[], teams: string[], evidence: OwnerSlackEvidence): string[] {
+  const pending = teams.filter((team) => !covered(team, teams, evidence));
+  if (pending.length === teams.length) {
+    return [];
+  }
+  const listed = new Set(choices.flatMap((choice) => choice.teams.map(teamKey)));
+  return pending.filter((team) => !listed.has(teamKey(team)));
+}
+
+/**
  * The channel to preselect: a sendable pending code-owner channel when one
  * exists. If every team is already covered, the first sendable choice, as before.
  */
