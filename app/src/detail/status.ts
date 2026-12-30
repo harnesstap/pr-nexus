@@ -1,4 +1,5 @@
-import type { MergeMethod, OverviewCheck, PrOverview } from "../api";
+import type { MergeMethod, OverviewCheck, PrDetail, PrOverview } from "../api";
+import { teamKey } from "../slack/pendingOwners";
 
 /** Colour family for a card or line: green, red, amber, or neutral. */
 export type Tone = "good" | "bad" | "warn" | "muted";
@@ -67,27 +68,66 @@ export function commentsSummary(overview: Pick<PrOverview, "issue_comments" | "r
   return { tone: "muted", value: String(total), caption };
 }
 
-export function approvalsSummary(overview: Pick<PrOverview, "approvals" | "required_approvals" | "review_decision">): Summary & { requiredKnown: boolean } {
+type ApprovalFacts = Pick<PrOverview, "approvals" | "required_approvals" | "review_decision">;
+
+/** The ownership facts that say which code-owner approvals are still missing. */
+export type OwnerNeed = Pick<PrDetail, "codeowners_required" | "owner_groups" | "attribution_unknown" | "files_truncated">;
+
+/** CODEOWNERS lines without an approval, or 0 when the evidence is not certain. */
+function openOwnerGroups(owners: OwnerNeed | null): number {
+  if (!owners || owners.codeowners_required !== "true" || owners.files_truncated) {
+    return 0;
+  }
+  const open = owners.owner_groups.filter((group) => !group.satisfied);
+  const unsure = new Set(owners.attribution_unknown.map((gap) => teamKey(gap.team)));
+  return open.some((group) => group.teams.some((team) => unsure.has(teamKey(team)))) ? 0 : open.length;
+}
+
+/**
+ * How many approvals the pull request needs in all; null when that is unknown.
+ *
+ * The branch rule's count is only a minimum: with required code owners, GitHub also
+ * wants one approval per matched CODEOWNERS line. A minimum already met while GitHub
+ * still says "review required" is therefore not the total.
+ */
+function neededApprovals(overview: ApprovalFacts, owners: OwnerNeed | null): number | null {
   const { approvals, required_approvals: required, review_decision: decision } = overview;
-  const requiredKnown = required !== null;
-  const value = requiredKnown ? `${approvals}/${required}` : `${approvals}/?`;
+  if (decision === "approved") {
+    return required;
+  }
+  const open = openOwnerGroups(owners);
+  if (open > 0) {
+    return Math.max(required ?? 0, approvals + open);
+  }
+  return decision === "review_required" && required !== null && approvals >= required ? null : required;
+}
+
+/** Approvals still missing. Null: GitHub requires at least one more, but how many is unknown. */
+export function missingApprovals(overview: ApprovalFacts, owners: OwnerNeed | null = null): number | null {
+  const needed = neededApprovals(overview, owners);
+  if (needed === null) {
+    return overview.review_decision === "review_required" ? null : 0;
+  }
+  return Math.max(0, needed - overview.approvals);
+}
+
+export function approvalsSummary(overview: ApprovalFacts, owners: OwnerNeed | null = null): Summary & { requiredKnown: boolean } {
+  const { approvals, review_decision: decision } = overview;
+  const needed = neededApprovals(overview, owners);
+  const missing = missingApprovals(overview, owners);
+  const requiredKnown = needed !== null;
+  const value = `${approvals}/${needed ?? "?"}`;
   if (decision === "changes_requested") {
     return { tone: "bad", value, caption: "Changes requested", requiredKnown };
   }
-  if (decision === "approved" || (requiredKnown && approvals >= required && (required > 0 || approvals > 0))) {
+  if (decision === "approved") {
     return { tone: "good", value, caption: "Approved", requiredKnown };
   }
-  if (requiredKnown && required > approvals) {
-    const missing = required - approvals;
-    return {
-      tone: "warn",
-      value,
-      caption: `${missing} more needed`,
-      requiredKnown,
-    };
+  if (missing === null) {
+    return { tone: "warn", value, caption: approvals > 0 ? "More required" : "Review required", requiredKnown };
   }
-  if (decision === "review_required") {
-    return { tone: "warn", value, caption: "Review required", requiredKnown };
+  if (missing > 0) {
+    return { tone: "warn", value, caption: `${missing} more needed`, requiredKnown };
   }
   return {
     tone: approvals > 0 ? "good" : "muted",
@@ -128,7 +168,7 @@ export const CONFLICTS_BLOCKER = "It has merge conflicts with the base branch.";
  * access, conflicts, behind, failing checks, required checks still running,
  * changes requested, and missing approvals.
  */
-export function mergeBlockers(overview: PrOverview, behindBy: number | null = null): string[] {
+export function mergeBlockers(overview: PrOverview, behindBy: number | null = null, owners: OwnerNeed | null = null): string[] {
   if (overview.state !== "open") {
     return [];
   }
@@ -160,11 +200,11 @@ export function mergeBlockers(overview: PrOverview, behindBy: number | null = nu
   if (overview.review_decision === "changes_requested") {
     out.push("A reviewer requested changes.");
   }
-  const required = overview.required_approvals;
-  if (required !== null && overview.approvals < required) {
-    out.push(`It needs ${plural(required - overview.approvals, "more approval")}.`);
-  } else if (overview.review_decision === "review_required") {
+  const missing = missingApprovals(overview, owners);
+  if (missing === null) {
     out.push("It is waiting for a required review.");
+  } else if (missing > 0) {
+    out.push(`It needs ${plural(missing, "more approval")}.`);
   }
   return out;
 }
@@ -174,13 +214,13 @@ export function mergeBlockers(overview: PrOverview, behindBy: number | null = nu
  * flag for this, so it is derived from the merge state, the token's permission, and
  * what the branch rules let it see; see the panel tooltip.
  */
-export function mergeVerdict(overview: PrOverview, behindBy: number | null = null): MergeVerdict {
+export function mergeVerdict(overview: PrOverview, behindBy: number | null = null, owners: OwnerNeed | null = null): MergeVerdict {
   const no = (reason: string, tone: Tone = "bad"): MergeVerdict => ({
     can: false,
     tone,
     title: "You can't merge",
     reason,
-    blockers: mergeBlockers(overview, behindBy),
+    blockers: mergeBlockers(overview, behindBy, owners),
   });
   const yes = (reason: string, tone: Tone = "good"): MergeVerdict => ({ can: true, tone, title: "You can merge", reason, blockers: [] });
   if (overview.state === "merged") {
@@ -210,23 +250,22 @@ export function mergeVerdict(overview: PrOverview, behindBy: number | null = nul
     case "blocked":
       return overview.viewer.can_merge_as_admin
         ? yes("Branch rules aren't met yet, but you can bypass them as an admin.", "warn")
-        : no(blockedReason(overview));
+        : no(blockedReason(overview, owners));
     default:
       return no("GitHub is still working out whether it can merge.", "muted");
   }
 }
 
-function blockedReason(overview: PrOverview): string {
+function blockedReason(overview: PrOverview, owners: OwnerNeed | null): string {
   if (overview.review_decision === "changes_requested") {
     return "A reviewer requested changes.";
   }
-  const required = overview.required_approvals;
-  if (required !== null && overview.approvals < required) {
-    const missing = required - overview.approvals;
-    return `It needs ${missing} more approval${missing === 1 ? "" : "s"}.`;
-  }
-  if (overview.review_decision === "review_required") {
+  const missing = missingApprovals(overview, owners);
+  if (missing === null) {
     return "It is waiting for a required review.";
+  }
+  if (missing > 0) {
+    return `It needs ${plural(missing, "more approval")}.`;
   }
   const requiredChecks = overview.checks.filter((check) => check.required);
   if (requiredChecks.some((check) => check.state === "failed")) {

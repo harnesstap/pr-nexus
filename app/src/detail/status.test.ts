@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
+import type { OwnerGroup } from "../api";
 import { mockOverview } from "./mock";
-import { approvalsSummary, behindLine, autoMergeView, canMergeNow, checksSummary, commentsSummary, mergeBlockers, mergeVerdict } from "./status";
+import { approvalsSummary, behindLine, autoMergeView, canMergeNow, checksSummary, commentsSummary, mergeBlockers, mergeVerdict, missingApprovals, type OwnerNeed } from "./status";
 
 test("checks count skipped as passing and list failures before running ones", () => {
   const summary = checksSummary(
@@ -40,6 +41,52 @@ test("approvals show the missing count, changes requested, and an unknown requir
   expect(approvalsSummary({ approvals: 1, required_approvals: 1, review_decision: "changes_requested" })).toMatchObject({ tone: "bad" });
   expect(approvalsSummary({ approvals: 1, required_approvals: null, review_decision: null })).toMatchObject({ value: "1/?", requiredKnown: false });
   expect(approvalsSummary({ approvals: 0, required_approvals: 0, review_decision: null })).toMatchObject({ tone: "muted", caption: "No approvals" });
+});
+
+const group = (team: string, satisfied: boolean): OwnerGroup => ({ id: team, pattern: "*", teams: [team], users: [], satisfied });
+const owners = (overrides: Partial<OwnerNeed> = {}): OwnerNeed => ({
+  codeowners_required: "true",
+  owner_groups: [group("acme/web", true), group("acme/api", true), group("acme/data", false)],
+  attribution_unknown: [],
+  files_truncated: false,
+  ...overrides,
+});
+
+test("enough approvals are not Approved while GitHub still requires a review", () => {
+  const overview = { approvals: 2, required_approvals: 1, review_decision: "review_required" } as const;
+  expect(approvalsSummary(overview)).toMatchObject({ value: "2/?", tone: "warn", caption: "More required", requiredKnown: false });
+  expect(approvalsSummary({ ...overview, required_approvals: null })).toMatchObject({ value: "2/?", tone: "warn", caption: "More required" });
+  expect(missingApprovals(overview)).toBeNull();
+});
+
+test("each code-owner line without an approval adds one to the total", () => {
+  const overview = { approvals: 2, required_approvals: 1, review_decision: "review_required" } as const;
+  expect(approvalsSummary(overview, owners())).toMatchObject({ value: "2/3", tone: "warn", caption: "1 more needed", requiredKnown: true });
+  expect(missingApprovals(overview, owners())).toBe(1);
+  // The rule's own count wins when it asks for more.
+  expect(approvalsSummary({ ...overview, required_approvals: 4 }, owners()).value).toBe("2/4");
+  expect(approvalsSummary({ ...overview, approvals: 3, review_decision: "approved" }, owners())).toMatchObject({ value: "3/1", tone: "good" });
+});
+
+test("owner evidence that is not certain gives no total", () => {
+  const overview = { approvals: 2, required_approvals: 1, review_decision: "review_required" } as const;
+  const gap = { team: "acme/data", reasons: ["membership unreadable"] };
+  for (const need of [
+    owners({ codeowners_required: "unknown" }),
+    owners({ codeowners_required: "false" }),
+    owners({ files_truncated: true }),
+    owners({ attribution_unknown: [gap] }),
+    owners({ owner_groups: [] }),
+  ]) {
+    expect(approvalsSummary(overview, need).value).toBe("2/?");
+  }
+});
+
+test("the merge verdict counts the code-owner approval still missing", () => {
+  const overview = mockOverview({ review_decision: "review_required", approvals: 2, required_approvals: 1, checks: [] });
+  expect(mergeVerdict(overview).reason).toBe("It is waiting for a required review.");
+  expect(mergeVerdict(overview, null, owners()).reason).toBe("It needs 1 more approval.");
+  expect(mergeBlockers(overview, null, owners())).toEqual(["It needs 1 more approval."]);
 });
 
 test("a branch that must be updated says how far behind it is", () => {

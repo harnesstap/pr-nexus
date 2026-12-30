@@ -26,7 +26,7 @@ import { SlackLine } from "./SlackLine";
 import { StatCards, VerdictIcon } from "./StatCards";
 import { applyQueueVerdict } from "./mergeQueue";
 import { StackSection } from "./StackSection";
-import { behindLine, CONFLICTS_BLOCKER, DRAFT_BLOCKER, mergeVerdict, TONE_TEXT } from "./status";
+import { behindLine, CONFLICTS_BLOCKER, DRAFT_BLOCKER, mergeVerdict, missingApprovals, TONE_TEXT } from "./status";
 
 interface Props {
   api: Api;
@@ -259,7 +259,7 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
     : row.state === "open" && row.is_draft
       ? "draft"
       : row.state;
-  const verdict = overview ? applyQueueVerdict(overview, mergeVerdict(overview, branch.view.behindBy)) : null;
+  const verdict = overview ? applyQueueVerdict(overview, mergeVerdict(overview, branch.view.behindBy, detail)) : null;
   /** The fix that sits on a blocker's row: Mark ready on the draft line, Update branch or Resolve on the branch line. */
   const blockerAction = (text: string, only: boolean): ReactNode => {
     if (ephemeral || overview?.state !== "open") {
@@ -352,7 +352,7 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
         {overview && (
           <>
             {ephemeral && <p className="text-xs text-slate-400">Opened from GitHub. Not in your lists.</p>}
-            <StatCards overview={overview} onOpen={onOpen} branch={<BranchCard branch={branch} onOpen={onOpen} />} />
+            <StatCards overview={overview} owners={detail} onOpen={onOpen} branch={<BranchCard branch={branch} onOpen={onOpen} />} />
             <BotReviews reviews={overview.bot_reviews} onOpen={onOpen} />
             <BranchError branch={branch} />
             <RebaseConfirm branch={branch} headRef={overview.head_ref} />
@@ -406,8 +406,8 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
             )}
             {!ephemeral && <StackSection api={api} prId={row.id} onOpen={(id) => onOpenPr?.(id)} />}
             <PeopleRow
-              groups={peopleGroups(overview, detail ? requiredSeats(overview.reviewers, detail.mandatory_teams, detail.approved_teams) : [])}
-              missing={overview.required_approvals === null ? 0 : Math.max(0, overview.required_approvals - overview.approvals)}
+              groups={peopleGroups(overview, detail ? requiredSeats(overview.reviewers, detail.mandatory_teams, detail.approved_teams, detail.owner_groups) : [])}
+              missing={missingApprovals(overview, detail)}
             />
           </>
         )}

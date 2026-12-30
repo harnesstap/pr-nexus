@@ -38,6 +38,11 @@ query OwnershipProbe(
     pullRequest(number: $number) {
       headRefOid
       baseRefName
+      baseRef {
+        refUpdateRule {
+          requiresCodeOwnerReviews
+        }
+      }
       latestOpinionatedReviews(first: 100, writersOnly: true) {
         pageInfo {
           hasNextPage

@@ -33,7 +33,7 @@ pub(crate) fn fetch(client: &GithubClient, pr: &PullRequest) -> Result<PrOvervie
     let from_protection = if overview.viewer.permission.as_deref() == Some("admin") {
         protection_approvals(client, pr, &overview.base_ref)?
     } else {
-        None
+        base_ref_approvals(&body)
     };
     overview.required_approvals = required_approvals(from_rules, from_protection);
     Ok(overview)
@@ -136,6 +136,15 @@ pub(crate) fn set_draft(
 fn drafts_unsupported(err: &ProviderError) -> bool {
     let text = err.to_string().to_ascii_lowercase();
     text.contains("draft") && (text.contains("not supported") || text.contains("not available"))
+}
+
+/// The base ref's update rule shows a classic protection that GitHub hides from
+/// non-admins. It can under-report, so a zero is no evidence.
+fn base_ref_approvals(body: &Value) -> Option<u32> {
+    body.pointer("/data/repository/pullRequest/baseRef/refUpdateRule/requiredApprovingReviewCount")
+        .and_then(Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+        .filter(|count| *count > 0)
 }
 
 /// Rulesets and classic protection can both ask for approvals; the stricter
@@ -574,6 +583,15 @@ fn flag(value: Option<&Value>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_ref_count_is_used_only_when_positive() {
+        let body = |rule: Value| json!({"data": {"repository": {"pullRequest": {"baseRef": {"refUpdateRule": rule}}}}});
+        let count = |count: u32| body(json!({"requiredApprovingReviewCount": count}));
+        assert_eq!(base_ref_approvals(&count(2)), Some(2));
+        assert_eq!(base_ref_approvals(&count(0)), None);
+        assert_eq!(base_ref_approvals(&body(Value::Null)), None);
+    }
 
     #[test]
     fn stricter_approval_count_wins_and_zero_rules_alone_is_unknown() {

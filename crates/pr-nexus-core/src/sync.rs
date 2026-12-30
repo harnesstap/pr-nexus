@@ -3904,6 +3904,7 @@ mod tests {
                         reviews: Vec::new(),
                     },
                     viewer_is_admin: false,
+                    base_requires_code_owner_reviews: None,
                 })
             }
             fn ownership_inputs(

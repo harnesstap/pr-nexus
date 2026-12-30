@@ -494,6 +494,7 @@ impl VcsProvider for DemoProvider {
                 reviews: Self::reviews(pr.number),
             },
             viewer_is_admin: false,
+            base_requires_code_owner_reviews: None,
         })
     }
     fn ownership_inputs(

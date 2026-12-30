@@ -3,20 +3,22 @@ import type { OverviewCheck, PrOverview } from "../api";
 import { AlertIcon, CheckIcon, ClockIcon, CommentIcon, DeclinedIcon } from "../icons";
 import { Tooltip } from "../Tooltip";
 import { Avatar } from "./Avatar";
-import { approvalsSummary, checksSummary, commentsSummary, TONE_BAR, TONE_TEXT, type Summary } from "./status";
+import { approvalsSummary, checksSummary, commentsSummary, TONE_BAR, TONE_TEXT, type OwnerNeed, type Summary } from "./status";
 
 interface Props {
   overview: PrOverview;
   onOpen: (url: string) => void;
+  /** Code-owner facts, once loaded: they can ask for more than the rule's count. */
+  owners?: OwnerNeed | null;
   /** The Branch card (BranchCard.tsx), the fourth slot. */
   branch: ReactNode;
 }
 
 /** The four at-a-glance cards; the checks card lists what is failing when clicked. */
-export function StatCards({ overview, onOpen, branch }: Props) {
+export function StatCards({ overview, owners = null, onOpen, branch }: Props) {
   const [showChecks, setShowChecks] = useState(false);
   const checks = checksSummary(overview);
-  const approvals = approvalsSummary(overview);
+  const approvals = approvalsSummary(overview, owners);
   const approvers = overview.reviewers.filter((reviewer) => reviewer.state === "approved");
   const percent = checks.total === 0 ? 0 : Math.round((checks.ok / checks.total) * 100);
   return (
@@ -43,7 +45,7 @@ export function StatCards({ overview, onOpen, branch }: Props) {
           icon={<CheckIcon size={13} />}
           label="Approvals"
           summary={approvals}
-          hint={approvals.requiredKnown ? undefined : "GitHub only shows classic branch protection to admins, so the number of required approvals is unknown."}
+          hint={approvals.requiredKnown ? undefined : "GitHub doesn't give the full number of required approvals here: some branch rules are only visible to admins."}
         >
           {approvers.length > 0 && (
             <span className="ml-auto flex -space-x-1" aria-label={`Approved by ${approvers.map((item) => item.login).join(", ")}`}>
