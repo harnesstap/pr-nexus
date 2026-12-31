@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { PendingReviewer } from "../api";
 import { TOOLTIP_DELAY_MS } from "../Tooltip";
-import { initials, MAX_AVATARS, ReviewerAvatars, reviewerLine, sizedAvatar, stackLayout } from "./ReviewerAvatars";
+import { initials, MAX_AVATARS, ReviewerAvatars, reviewerLine, sizedAvatar, stackLayout, unrequestedOwnerTeams } from "./ReviewerAvatars";
 
 afterEach(() => vi.useRealTimers());
 
@@ -71,4 +71,14 @@ test("helpers", () => {
   expect(initials(user("octo"))).toBe("OC");
   expect(initials(team("acme/web-platform"))).toBe("WP");
   expect(reviewerLine(user("octo", "Octo Example"))).toBe("Octo Example (@octo)");
+});
+
+test("a draft shows its CODEOWNERS team as a dashed owner avatar, not as a requested reviewer", () => {
+  expect(unrequestedOwnerTeams([], ["acme/infra-owners"])).toEqual([team("acme/infra-owners")]);
+  // Already requested: shown once, as the requested team.
+  expect(unrequestedOwnerTeams([team("acme/Infra-Owners")], ["acme/infra-owners"])).toEqual([]);
+  render(<ReviewerAvatars reviewers={[]} ownerTeams={["acme/infra-owners"]} />);
+  const group = screen.getByTestId("reviewer-avatars");
+  expect(group.getAttribute("aria-label")).toBe("Code owner teams");
+  expect(group.querySelector("[data-reviewer='acme/infra-owners']")?.getAttribute("data-owner")).toBe("true");
 });

@@ -59,6 +59,9 @@ pub struct FiltersDto {
     /// Free text is the page's `query` and never lands here.
     #[serde(default)]
     pub github: String,
+    /// The search field as typed. Only owner-team: is read from it here.
+    #[serde(default)]
+    pub search: String,
     /// Pending reviewer teams, `org/slug`. Any one match keeps the row.
     #[serde(default)]
     pub teams: Vec<String>,
@@ -386,6 +389,7 @@ pub fn page(
             .iter()
             .copied()
             .filter(|item| passes_menu(item, filters, now_ms, &request.viewer_login))
+            .filter(|item| owner_team_search_matches(&item.row, &filters.search))
             .filter(|item| search.is_none_or(|ids| ids.contains(&item.row.id)))
             .filter(|item| {
                 narrow.as_ref().is_none_or(|link| {
@@ -688,7 +692,8 @@ fn in_membership(
     // the list stays the view (a page built without `github_ids` still filters
     // free text only).
     if toolbar_github && github.is_some() {
-        return github.as_ref().is_some_and(|ids| ids.contains(&row.id));
+        return github.as_ref().is_some_and(|ids| ids.contains(&row.id))
+            && owner_team_search_matches(row, filters_search(request));
     }
     if rule.empty {
         return match github {
@@ -711,6 +716,7 @@ fn in_membership(
             .iter()
             .map(|person| person.login.clone())
             .collect();
+        let owner_teams = owner_team_logins(row);
         return view_rule::matches_facts(
             &view_rule::LocalFacts {
                 involvement: row.involvement,
@@ -718,6 +724,7 @@ fn in_membership(
                 is_draft: row.is_draft,
                 due: due.contains(&row.id),
                 teams: &teams,
+                owner_teams: &owner_teams,
                 assignees: &assignees,
                 viewer: &request.viewer_login,
             },
@@ -726,6 +733,7 @@ fn in_membership(
     }
     github.as_ref().is_some_and(|ids| ids.contains(&row.id))
         && view_rule::matches_bump_only(due.contains(&row.id), &request.view_rule)
+        && view_rule::matches_owner_teams(&owner_team_logins(row), &request.view_rule)
 }
 
 fn in_view(row: &ListRow, view_key: &str, project: Option<i64>) -> bool {
@@ -944,7 +952,7 @@ fn passes_menu(item: &Item, filters: &FiltersDto, now_ms: i64, viewer: &str) -> 
     }
     let team_on = !filters.teams.is_empty() || filters.no_team;
     if team_on {
-        let pending = pending_team_reviewers(row);
+        let pending = team_filter_candidates(row);
         let named = filters.teams.iter().any(|team| {
             pending.iter().any(|(login, name)| {
                 pr_nexus_core::team_id::pending_team_matches_named(login, name.as_deref(), team)
@@ -970,12 +978,57 @@ fn passes_menu(item: &Item, filters: &FiltersDto, now_ms: i64, viewer: &str) -> 
     true
 }
 
+/// CODEOWNERS owner teams of the row plus its pending team reviewers, as org/slug.
+fn owner_team_logins(row: &ListRow) -> Vec<String> {
+    let mut out: Vec<String> = row.owner_teams.clone();
+    for reviewer in &row.pending_reviewers {
+        if reviewer.kind == "team"
+            && !out
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&reviewer.login))
+        {
+            out.push(reviewer.login.clone());
+        }
+    }
+    out
+}
+
+fn filters_search(request: &PageRequest) -> &str {
+    &request.filters.search
+}
+
+/// owner-team: typed in the search field. It is never sent to GitHub.
+fn owner_team_search_matches(row: &ListRow, search: &str) -> bool {
+    !view_rule::has_owner_team(search)
+        || view_rule::matches_owner_teams(&owner_team_logins(row), search)
+}
+
+struct CountedTeam<'a> {
+    login: &'a str,
+    name: Option<&'a str>,
+}
+
 fn pending_team_reviewers(row: &ListRow) -> Vec<(&str, Option<&str>)> {
     row.pending_reviewers
         .iter()
         .filter(|reviewer| reviewer.kind == "team")
         .map(|reviewer| (reviewer.login.as_str(), reviewer.name.as_deref()))
         .collect()
+}
+
+/// Teams the Reviewer team filter matches: pending team reviewers, then
+/// CODEOWNERS owner teams GitHub has not requested (drafts, for example).
+fn team_filter_candidates(row: &ListRow) -> Vec<(&str, Option<&str>)> {
+    let mut out = pending_team_reviewers(row);
+    for team in &row.owner_teams {
+        if !out
+            .iter()
+            .any(|(login, _)| login.eq_ignore_ascii_case(team))
+        {
+            out.push((team.as_str(), None));
+        }
+    }
+    out
 }
 
 fn resolve_viewer(filters: &FiltersDto, viewer: &str) -> FiltersDto {
@@ -1025,10 +1078,8 @@ fn people_choices(
             continue;
         }
         let mut saw = false;
-        for reviewer in &item.row.pending_reviewers {
-            if reviewer.kind != "team" {
-                continue;
-            }
+        for (login, name) in team_filter_candidates(&item.row) {
+            let reviewer = CountedTeam { login, name };
             saw = true;
             let key = reviewer.login.to_ascii_lowercase();
             team_counts
@@ -1036,14 +1087,14 @@ fn people_choices(
                 .and_modify(|(_, name, count)| {
                     *count += 1;
                     if name.is_empty()
-                        && let Some(next) = &reviewer.name
+                        && let Some(next) = reviewer.name
                     {
-                        *name = next.clone();
+                        *name = next.to_owned();
                     }
                 })
                 .or_insert((
-                    reviewer.login.clone(),
-                    reviewer.name.clone().unwrap_or_default(),
+                    reviewer.login.to_owned(),
+                    reviewer.name.unwrap_or_default().to_owned(),
                     1,
                 ));
         }
@@ -1718,6 +1769,7 @@ mod tests {
                 merge_queue: None,
                 reviewers_requested: false,
                 pending_reviewers: Vec::new(),
+                owner_teams: Vec::new(),
                 assignees: Vec::new(),
                 slack: None,
                 bot_comments: 0,

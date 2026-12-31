@@ -255,6 +255,10 @@ pub struct ListRow {
     pub reviewers_requested: bool,
     /// Who still has to review, in display order (see [`pending_reviewers`]).
     pub pending_reviewers: Vec<PendingReviewerDto>,
+    /// CODEOWNERS teams that own at least one changed file, as org/slug,
+    /// drafts included. Empty until ownership is cached for this head and base.
+    #[serde(default)]
+    pub owner_teams: Vec<String>,
     /// Users assigned on GitHub. Empty until a sync that asked for them.
     #[serde(default)]
     pub assignees: Vec<AssigneeDto>,
@@ -2307,6 +2311,7 @@ pub(crate) fn row_for_untracked(pr: &PullRequest) -> ListRow {
         merge_queue: None,
         reviewers_requested: !pr.requested_reviewers.is_empty(),
         pending_reviewers: pending_reviewers(&pr.requested_reviewers),
+        owner_teams: Vec::new(),
         assignees: pr
             .assignees
             .iter()
@@ -2389,6 +2394,8 @@ fn to_item(
             merge_queue: facts.merge_queues.get(&pr.id).cloned(),
             reviewers_requested: !pr.requested_reviewers.is_empty(),
             pending_reviewers: pending_reviewers(&pr.requested_reviewers),
+            owner_teams: ownership::cached_owner_teams(facts.ownership.get(&pr.id), pr)
+                .unwrap_or_default(),
             assignees: pr
                 .assignees
                 .iter()

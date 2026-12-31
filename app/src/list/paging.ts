@@ -11,6 +11,7 @@ import {
   excludeMyPrsOn,
   inReviewScope,
   passesMenu,
+  teamFilterCandidates,
   quickMatches,
   QUICK_FILTERS,
   projectIdOf,
@@ -23,7 +24,7 @@ import {
 } from "./model";
 import { linkMatches, sortLocksOrder } from "./searchText";
 import { teamMatches } from "./teamFilter";
-import { analyzeViewRule, matchesBumpOnly, matchesLocalRule } from "./viewRule";
+import { analyzeViewRule, matchesBumpOnly, matchesLocalRule, matchesOwnerTeams } from "./viewRule";
 
 /** Rows per `list_page` call. Bigger pages mean fewer round trips while scrolling. */
 export const PAGE_SIZE = 50;
@@ -241,7 +242,7 @@ export function pageFromRows(rows: readonly SearchRow[], projects: readonly Proj
   const terms = exact ? [] : normalizeSearch(`${request.query} ${rule.text}`).split(/\s+/).filter((term) => term.length > 0);
   const matched = exact
     ? scoped
-    : scoped.filter((row) => passesMenu(row, filters, now, viewer) && matchesTerms(row, projects, terms) && (link === null || linkMatches(row, link)));
+    : scoped.filter((row) => passesMenu(row, filters, now, viewer) && matchesTerms(row, projects, terms) && (link === null || linkMatches(row, link)) && matchesOwnerTeams(row, filters.search ?? ""));
   const quick = Object.fromEntries(QUICK_FILTERS.map((key) => [key, matched.filter((row) => quickMatches(row, key)).length])) as Record<QuickFilter, number>;
   const shown = !exact && filters.quick ? matched.filter((row) => quickMatches(row, filters.quick as QuickFilter)) : matched;
 
@@ -359,7 +360,7 @@ function peopleChoices(
     if (!passes(row, teamFilters)) {
       continue;
     }
-    const pending = (row.pending_reviewers ?? []).filter((reviewer) => reviewer.kind === "team");
+    const pending = teamFilterCandidates(row);
     if (pending.length === 0) {
       noTeam += 1;
     }
@@ -577,7 +578,7 @@ function inMembership(
   // A toolbar qualifier replaces membership once its ids arrive. Before that,
   // the list stays the view.
   if (toolbarGithub && githubIds) {
-    return githubIds.includes(row.id);
+    return githubIds.includes(row.id) && matchesOwnerTeams(row, request.filters.search ?? "");
   }
   if (rule.empty) {
     return githubIds ? githubIds.includes(row.id) : rowsForView([row], request.view_key).length === 1;
@@ -588,7 +589,11 @@ function inMembership(
   if (rule.fullyLocal) {
     return matchesLocalRule(row, due.has(row.id), request.view_rule ?? "", request.viewer_login ?? "");
   }
-  return (githubIds?.includes(row.id) ?? false) && matchesBumpOnly(due.has(row.id), request.view_rule ?? "");
+  return (
+    (githubIds?.includes(row.id) ?? false) &&
+    matchesBumpOnly(due.has(row.id), request.view_rule ?? "") &&
+    matchesOwnerTeams(row, request.view_rule ?? "")
+  );
 }
 
 interface Group {

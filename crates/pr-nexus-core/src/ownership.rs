@@ -682,6 +682,122 @@ fn team_members(
     })
 }
 
+/// Uncached CODEOWNERS reads per sync while filling owner teams for the list.
+/// Pull requests already cached for their head and base do not count, so later
+/// syncs continue where the previous one stopped.
+pub const MAX_OWNER_TEAM_PROBES_PER_SYNC: usize = 25;
+
+/// CODEOWNERS teams that own at least one changed file, as org/slug.
+///
+/// None when ownership_cache has nothing for this head and base, or the
+/// stored row has no probe (written before probes were kept). An empty list
+/// means the repository has no readable CODEOWNERS file, or no rule names a team.
+/// Drafts are included: ownership does not depend on review requests.
+pub fn cached_owner_teams(
+    entry: Option<&OwnershipCacheEntry>,
+    pr: &PullRequest,
+) -> Option<Vec<String>> {
+    let cached = CachedOwnership::for_pr(entry?, pr)?;
+    let probe = cached.probe.as_ref()?;
+    if probe.head_sha != pr.head_sha || probe.base_ref != pr.base_ref {
+        return None;
+    }
+    let Some(blob) = &probe.codeowners else {
+        return Some(Vec::new());
+    };
+    let Ok(rules) = parse_codeowners(&blob.text) else {
+        return Some(Vec::new());
+    };
+    let mut out: Vec<String> = Vec::new();
+    for team in crate::review::codeowners::team_owners_for_paths(&rules, &cached.inputs.files) {
+        let name = team.to_string();
+        if !out.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+            out.push(name);
+        }
+    }
+    Some(out)
+}
+
+/// Stores CODEOWNERS inputs for open pull requests, drafts included, whose
+/// owner teams are not cached for their head and base. At most limit pull
+/// requests call GitHub. The stored row is the same one resolve writes, so
+/// opening the pull request later reuses it.
+///
+/// Returns how many pull requests were newly cached. Rate limits and lost auth
+/// stop the pass. Other failures skip that pull request.
+pub fn cache_owner_teams(
+    store: &Store,
+    provider: &dyn VcsProvider,
+    prs: &[PullRequest],
+    now: DateTime<Utc>,
+    limit: usize,
+) -> Result<usize, CoreError> {
+    let mut probed = 0;
+    let mut cached = 0;
+    for pr in prs {
+        if probed >= limit {
+            break;
+        }
+        if pr.hidden || pr.state != crate::domain::PrState::Open || pr.id.0 == 0 {
+            continue;
+        }
+        let entry = store.get_ownership_cache(pr.id)?;
+        if cached_owner_teams(entry.as_ref(), pr).is_some() {
+            continue;
+        }
+        probed += 1;
+        match store_owner_inputs(store, provider, pr, entry.as_ref(), now) {
+            Ok(()) => cached += 1,
+            Err(CoreError::Provider(
+                err @ (ProviderError::RateLimited { .. } | ProviderError::Unauthorized(_)),
+            )) => return Err(err.into()),
+            Err(err) => {
+                tracing::debug!(pr = pr.id.0, error = %err, "owner teams not cached");
+            }
+        }
+    }
+    Ok(cached)
+}
+
+fn store_owner_inputs(
+    store: &Store,
+    provider: &dyn VcsProvider,
+    pr: &PullRequest,
+    previous: Option<&OwnershipCacheEntry>,
+    now: DateTime<Utc>,
+) -> Result<(), CoreError> {
+    let probe = provider.ownership_probe(pr)?;
+    let oid = probe.codeowners.as_ref().map(|blob| blob.oid.clone());
+    // Keep inputs a previous resolution stored for the same key.
+    let kept = previous.and_then(|entry| {
+        let same_key = entry.head_sha == probe.head_sha
+            && entry.base_ref == probe.base_ref
+            && entry.codeowners_oid == oid;
+        if !same_key {
+            return None;
+        }
+        serde_json::from_str::<CachedOwnership>(&entry.decision_json).ok()
+    });
+    let (inputs, pending) = match kept {
+        Some(cached) => (cached.inputs, cached.code_owner_review_pending),
+        None => (provider.ownership_inputs(pr, &probe)?, None),
+    };
+    let decision_json = serde_json::to_string(&CachedOwnership {
+        inputs,
+        code_owner_review_pending: pending,
+        probe: Some(probe.clone()),
+    })
+    .map_err(|err| CoreError::Store(err.to_string()))?;
+    store.upsert_ownership_cache(OwnershipCacheEntry {
+        pr_id: pr.id,
+        head_sha: probe.head_sha.clone(),
+        base_ref: probe.base_ref.clone(),
+        codeowners_oid: oid,
+        decision_json,
+        computed_at: now,
+    })
+}
+
 /// Outcome of checking whether any of the viewer's teams is a CODEOWNERS owner
 /// of a pull request's changed files.
 #[derive(Debug, Clone)]

@@ -1,0 +1,3 @@
+kind: Added
+body: "Owner teams: list rows and the detail panel show the CODEOWNERS teams of the changed files, drafts included, with a dashed outline when GitHub has not requested that team. The Reviewer team filter matches them too, and the new local qualifier owner-team:org/team filters on them in the search field and in view rules."
+time: 2026-12-31T12:10:59Z

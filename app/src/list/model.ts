@@ -356,6 +356,20 @@ export function normalizeSearch(value: string): string {
     .toLowerCase();
 }
 
+/**
+ * Teams the Reviewer team filter matches: pending team reviewers, then
+ * CODEOWNERS owner teams GitHub has not requested (drafts, for example).
+ */
+export function teamFilterCandidates(row: Pick<ListRow, "pending_reviewers" | "owner_teams">): { login: string; name: string | null }[] {
+  const out = (row.pending_reviewers ?? []).filter((reviewer) => reviewer.kind === "team").map((reviewer) => ({ login: reviewer.login, name: reviewer.name }));
+  for (const team of row.owner_teams ?? []) {
+    if (!out.some((have) => have.login.toLowerCase() === team.toLowerCase())) {
+      out.push({ login: team, name: null });
+    }
+  }
+  return out;
+}
+
 export function passesMenu(row: ListRow, filters: Filters, now: Date, viewer = ""): boolean {
   if (filters.exclude_my_prs === true && isOwnRow(row, viewer)) {
     return false;
@@ -385,7 +399,7 @@ export function passesMenu(row: ListRow, filters: Filters, now: Date, viewer = "
     return false;
   }
   if (filters.teams.length > 0 || filters.no_team) {
-    const pending = (row.pending_reviewers ?? []).filter((reviewer) => reviewer.kind === "team");
+    const pending = teamFilterCandidates(row);
     const named = filters.teams.some((team) => pending.some((have) => teamMatches(have.login, team, have.name)));
     const none = filters.no_team && pending.length === 0;
     if (!named && !none) {
