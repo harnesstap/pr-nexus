@@ -1,0 +1,3 @@
+kind: Added
+body: "Request / bump on Slack (batch): each channel card has an optional note, added after a blank line to that channel's messages only and shown in its preview. Team chips that several PRs on a card share are shown once, and when a card has different team choices each row names the PRs it applies to. The MCP request_reviews tool accepts the same per-channel notes."
+time: 2026-12-31T12:20:00Z

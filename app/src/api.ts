@@ -479,6 +479,12 @@ export interface BulkRequest {
   skipped_channels?: ChannelKey[];
   /** Appended to each message that includes the pull request. Blank notes are ignored. */
   notes?: { pr_id: number; text: string }[];
+  /** Appended after a blank line to every message of the channel card it names. Blank notes are ignored. */
+  channel_notes?: { workspace: string; channel_id: string; text: string }[];
+  /** Include every PR whose only blocker is running checks (the batch dialog sets it). */
+  include_pending?: boolean;
+  /** With `include_pending`, PRs the user left out of the message. */
+  exclude_pending?: number[];
   /** Mark draft PRs ready for review just before their messages are posted. */
   mark_ready?: boolean;
   /** PRs whose running checks the user chose to send past ("Send anyway"). Nothing else is let through. */
