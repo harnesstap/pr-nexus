@@ -35,6 +35,30 @@ export function requiredSeats(reviewers: OverviewReviewer[], mandatory: string[]
     .map((login) => ({ kind: "team", login, name: null, avatar_url: null, state: "pending", required: true }));
 }
 
+/**
+ * Owner teams to show as code-owner seats. mandatory_teams is empty while the
+ * pull request is a draft (readiness is blocked), so the CODEOWNERS lines and
+ * the owner teams cached for the list fill in, drafts included.
+ */
+export function ownerSeatTeams(mandatory: string[], groups: OwnerGroup[] = [], cached: readonly string[] = []): string[] {
+  const out = [...mandatory];
+  const add = (team: string) => {
+    const bare = team.replace(/^@/, "").toLowerCase();
+    if (!out.some((known) => known.replace(/^@/, "").toLowerCase() === bare)) {
+      out.push(team);
+    }
+  };
+  for (const group of groups) {
+    for (const team of group.teams) {
+      add(team);
+    }
+  }
+  for (const team of cached) {
+    add(team);
+  }
+  return out;
+}
+
 /** Avatars drawn per group before the rest fold into "+N". */
 export const MAX_STACK = 4;
 

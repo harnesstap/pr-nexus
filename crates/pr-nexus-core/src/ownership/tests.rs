@@ -607,3 +607,49 @@ fn viewer_team_codeowner_check_matches_caches_and_short_circuits() {
     assert_eq!(fake.probe_calls.load(Ordering::SeqCst), 3);
     assert_eq!(fake.input_calls.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn owner_teams_are_cached_for_drafts_and_reused_without_calls() {
+    let (_dir, store, mut pr) = seed();
+    pr.is_draft = true;
+    let fake = Fake::new();
+    assert_eq!(cached_owner_teams(None, &pr), None);
+    assert_eq!(
+        cache_owner_teams(&store, &fake, std::slice::from_ref(&pr), now(), 25).unwrap(),
+        1
+    );
+    let entry = store.get_ownership_cache(pr.id).unwrap();
+    assert_eq!(
+        cached_owner_teams(entry.as_ref(), &pr),
+        Some(vec!["acme/core".to_owned()])
+    );
+    // Cached for this head and base: no further provider call.
+    assert_eq!(
+        cache_owner_teams(&store, &fake, std::slice::from_ref(&pr), now(), 25).unwrap(),
+        0
+    );
+    assert_eq!(fake.probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.input_calls.load(Ordering::SeqCst), 1);
+    // A new head invalidates the cached owner teams.
+    let mut moved = pr.clone();
+    moved.head_sha = "h2".into();
+    assert_eq!(cached_owner_teams(entry.as_ref(), &moved), None);
+}
+
+#[test]
+fn owner_team_probes_stop_at_the_limit_and_skip_closed_rows() {
+    let (_dir, store, pr) = seed();
+    let fake = Fake::new();
+    let mut closed = pr.clone();
+    closed.state = PrState::Closed;
+    assert_eq!(
+        cache_owner_teams(&store, &fake, &[closed], now(), 25).unwrap(),
+        0
+    );
+    assert_eq!(fake.probe_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        cache_owner_teams(&store, &fake, std::slice::from_ref(&pr), now(), 0).unwrap(),
+        0
+    );
+    assert!(store.get_ownership_cache(pr.id).unwrap().is_none());
+}

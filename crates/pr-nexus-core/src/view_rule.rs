@@ -101,7 +101,7 @@ pub fn analyze(raw: &str) -> Analyzed {
             text.push(token.value.as_str());
             continue;
         };
-        if key.eq_ignore_ascii_case("bump") {
+        if key.eq_ignore_ascii_case("bump") || key.eq_ignore_ascii_case("owner-team") {
             shows_finished |= finished_token(token);
             continue;
         }
@@ -139,6 +139,9 @@ pub struct LocalFacts<'a> {
     pub is_draft: bool,
     pub due: bool,
     pub teams: &'a [String],
+    /// CODEOWNERS teams of the changed files, plus the pending team
+    /// reviewers. owner-team: reads this. Empty when ownership is not cached.
+    pub owner_teams: &'a [String],
     pub assignees: &'a [String],
     pub viewer: &'a str,
 }
@@ -154,6 +157,7 @@ pub fn matches_local(involvement: u8, state: &str, is_draft: bool, due: bool, ra
             is_draft,
             due,
             teams: &[],
+            owner_teams: &[],
             assignees: &[],
             viewer: "",
         },
@@ -170,6 +174,7 @@ pub fn matches_facts(facts: &LocalFacts<'_>, raw: &str) -> bool {
         return false;
     };
     let mut teams = Vec::new();
+    let mut owners = Vec::new();
     let mut people = Vec::new();
     let mut unassigned = false;
     let mut rest = Vec::new();
@@ -177,6 +182,8 @@ pub fn matches_facts(facts: &LocalFacts<'_>, raw: &str) -> bool {
         let key = token.key.as_deref();
         if !token.negated && key == Some("team-review-requested") && !token.value.is_empty() {
             teams.push(token);
+        } else if !token.negated && key == Some("owner-team") && !token.value.is_empty() {
+            owners.push(token);
         } else if !token.negated && key == Some("assignee") && !token.value.is_empty() {
             people.push(token);
         } else if !token.negated
@@ -189,6 +196,13 @@ pub fn matches_facts(facts: &LocalFacts<'_>, raw: &str) -> bool {
         }
     }
     if !teams.is_empty() && !teams.iter().any(|token| team_matches(facts, &token.value)) {
+        return false;
+    }
+    if !owners.is_empty()
+        && !owners
+            .iter()
+            .any(|token| owner_team_matches(facts, &token.value))
+    {
         return false;
     }
     if (!people.is_empty() || unassigned)
@@ -207,6 +221,51 @@ fn team_matches(facts: &LocalFacts<'_>, value: &str) -> bool {
         .teams
         .iter()
         .any(|team| crate::team_id::pending_team_matches(team, value))
+}
+
+fn owner_team_matches(facts: &LocalFacts<'_>, value: &str) -> bool {
+    facts
+        .owner_teams
+        .iter()
+        .any(|team| crate::team_id::pending_team_matches(team, value))
+}
+
+/// True when every owner-team: qualifier in raw keeps a row whose owner
+/// teams (CODEOWNERS teams plus pending team reviewers) are owner_teams.
+/// Repeated values match if any one does. A rule without owner-team: keeps
+/// every row. Used after a GitHub search, which cannot answer owner-team:.
+pub fn matches_owner_teams(owner_teams: &[String], raw: &str) -> bool {
+    let Ok(tokens) = github_query::scan(raw) else {
+        return true;
+    };
+    let wanted: Vec<_> = tokens
+        .iter()
+        .filter(|token| token.key.as_deref() == Some("owner-team") && !token.value.is_empty())
+        .collect();
+    let positive: Vec<_> = wanted.iter().filter(|token| !token.negated).collect();
+    if !positive.is_empty()
+        && !positive.iter().any(|token| {
+            owner_teams
+                .iter()
+                .any(|team| crate::team_id::pending_team_matches(team, &token.value))
+        })
+    {
+        return false;
+    }
+    !wanted.iter().filter(|token| token.negated).any(|token| {
+        owner_teams
+            .iter()
+            .any(|team| crate::team_id::pending_team_matches(team, &token.value))
+    })
+}
+
+/// True when raw names at least one owner-team: qualifier.
+pub fn has_owner_team(raw: &str) -> bool {
+    github_query::scan(raw).is_ok_and(|tokens| {
+        tokens
+            .iter()
+            .any(|token| token.key.as_deref() == Some("owner-team") && !token.value.is_empty())
+    })
 }
 
 fn assignee_matches(facts: &LocalFacts<'_>, value: &str) -> bool {
@@ -240,6 +299,7 @@ pub fn matches_bump_only(due: bool, raw: &str) -> bool {
                 is_draft: false,
                 due,
                 teams: &[],
+                owner_teams: &[],
                 assignees: &[],
                 viewer: "",
             },
@@ -367,7 +427,7 @@ fn local_pair(key: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
-    if key == "team-review-requested" || key == "assignee" {
+    if key == "team-review-requested" || key == "assignee" || key == "owner-team" {
         return true;
     }
     let value = value.to_ascii_lowercase();
@@ -423,6 +483,7 @@ fn match_token(token: &Scanned, facts: &LocalFacts<'_>, strict: bool) -> bool {
         ("team-review-requested", _) if !token.value.is_empty() => {
             team_matches(facts, &token.value)
         }
+        ("owner-team", _) if !token.value.is_empty() => owner_team_matches(facts, &token.value),
         ("assignee", _) if !token.value.is_empty() => assignee_matches(facts, &token.value),
         ("no", "assignee") => facts.assignees.is_empty(),
         _ => !strict,
@@ -939,6 +1000,7 @@ mod tests {
             is_draft: false,
             due: false,
             teams,
+            owner_teams: teams,
             assignees,
             viewer,
         }
@@ -1037,5 +1099,77 @@ mod tests {
             &facts(std::slice::from_ref(&labs), &[], "ada"),
             one
         ));
+    }
+
+    #[test]
+    fn owner_team_matches_codeowners_teams_and_stays_local() {
+        let none: Vec<String> = Vec::new();
+        let owners = vec!["acme/infra-owners".to_owned()];
+        let rule = "is:open is:draft owner-team:acme/infra-owners";
+        assert!(analyze(rule).fully_local);
+        assert!(matches_facts(
+            &LocalFacts {
+                involvement: AUTHOR,
+                state: "open",
+                is_draft: true,
+                due: false,
+                teams: &[],
+                owner_teams: &owners,
+                assignees: &[],
+                viewer: "ada"
+            },
+            rule
+        ));
+        assert!(!matches_facts(
+            &LocalFacts {
+                involvement: AUTHOR,
+                state: "open",
+                is_draft: true,
+                due: false,
+                teams: &[],
+                owner_teams: &none,
+                assignees: &[],
+                viewer: "ada"
+            },
+            rule
+        ));
+        assert!(matches_facts(
+            &LocalFacts {
+                involvement: AUTHOR,
+                state: "open",
+                is_draft: true,
+                due: false,
+                teams: &[],
+                owner_teams: &owners,
+                assignees: &[],
+                viewer: "ada"
+            },
+            "owner-team:acme/infra-owners owner-team:acme/other"
+        ));
+        assert!(!matches_facts(
+            &LocalFacts {
+                involvement: AUTHOR,
+                state: "open",
+                is_draft: true,
+                due: false,
+                teams: &[],
+                owner_teams: &owners,
+                assignees: &[],
+                viewer: "ada"
+            },
+            "-owner-team:acme/infra-owners"
+        ));
+        // After a GitHub search, owner-team still narrows the rows.
+        assert!(matches_owner_teams(
+            &owners,
+            "label:bug owner-team:infra-owners"
+        ));
+        assert!(!matches_owner_teams(
+            &[],
+            "label:bug owner-team:acme/infra-owners"
+        ));
+        assert!(matches_owner_teams(&[], "label:bug"));
+        assert!(has_owner_team("owner-team:acme/infra-owners"));
+        assert!(!has_owner_team("team-review-requested:acme/infra-owners"));
     }
 }

@@ -670,6 +670,8 @@ export interface ListRow {
   reviewers_requested: boolean;
   /** Who still has to review: users first, then teams, each by login. */
   pending_reviewers: PendingReviewer[];
+  /** CODEOWNERS teams that own at least one changed file, as org/slug, drafts included. Empty until cached. */
+  owner_teams?: string[];
   /** Users assigned on GitHub. Absent on older payloads. */
   assignees?: { login: string; name: string }[];
   slack: {

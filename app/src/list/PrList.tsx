@@ -61,7 +61,7 @@ import { pageIds, selectionCountText, summaryText, type Elsewhere, type PageDto,
 import { usePagedList, type PageParams } from "./usePagedList";
 import { plainText } from "../textInput";
 import { applyFilterChange, omitRuleQualifiers } from "./filterQuery";
-import { githubQueryOf, linkMatches, membershipQuery, searchFieldValue, sortLocksOrder, splitSearch, type PrLink } from "./searchText";
+import { githubQueryOf, linkMatches, ownerTeamTokens, membershipQuery, searchFieldValue, sortLocksOrder, splitSearch, type PrLink } from "./searchText";
 import { queueChip } from "../detail/mergeQueue";
 import { commentsText, compactSlack, rowPills, staleCue, viewEmptyState, type RowPill, type StaleCue } from "./rowCues";
 import { ClockProvider, RelativeTime, useNow } from "./clock";
@@ -381,7 +381,7 @@ export function PrList({
       grouping: view.grouping,
       ordering: view.ordering,
       direction: view.direction,
-      filters: { ...view.filters, search: "", github: githubQueryOf(view.filters) },
+      filters: { ...view.filters, search: ownerTeamTokens(view.filters.search), github: githubQueryOf(view.filters) },
       query: debounced,
       collapsed: collapsedKeys,
       github_ids: githubIds,
@@ -1582,7 +1582,7 @@ export const PrRow = memo(function PrRow({
           )}
           {show.review && (
             <div className="flex w-20 shrink-0 items-center justify-end">
-              <ReviewerAvatars reviewers={row.pending_reviewers} />
+              <ReviewerAvatars reviewers={row.pending_reviewers} ownerTeams={row.owner_teams} />
             </div>
           )}
           {show.threads && (

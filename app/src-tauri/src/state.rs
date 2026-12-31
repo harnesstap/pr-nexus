@@ -867,6 +867,18 @@ fn after_pass(
         )
         .unwrap_or(0);
         changed |= resolved > 0;
+        // Owner teams (CODEOWNERS) for the list and the team filters, drafts
+        // included. Cached rows cost no GitHub call; at most
+        // MAX_OWNER_TEAM_PROBES_PER_SYNC uncached pull requests are read.
+        let filled = pr_nexus_core::ownership::cache_owner_teams(
+            &state.store,
+            client,
+            &owned,
+            Utc::now(),
+            pr_nexus_core::ownership::MAX_OWNER_TEAM_PROBES_PER_SYNC,
+        )
+        .unwrap_or(0);
+        changed |= filled > 0;
     }
     if changed {
         lock_status(state).revision += 1;

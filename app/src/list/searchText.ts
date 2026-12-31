@@ -61,6 +61,7 @@ const QUALIFIERS: readonly { key: string; hint: string; values?: readonly string
   { key: "milestone", hint: "milestone" },
   { key: "no", hint: "label, assignee, or milestone", values: ["label", "assignee", "milestone"] },
   { key: "bump", hint: "due — kept on this machine, not sent to GitHub", values: ["due"] },
+  { key: "owner-team", hint: "org/team — CODEOWNERS or requested, kept on this machine" },
 ];
 
 export interface Suggestion {
@@ -88,7 +89,7 @@ export function githubQueryOf(filters: { search: string; github: string }): stri
 /** Qualifier tokens from the field, minus the ones the filter menu owns. */
 export function membershipQuery(raw: string): string {
   return scanTokens(raw)
-    .filter((token) => isQualifier(token.text) && !isPopoverQualifier(token.text))
+    .filter((token) => isQualifier(token.text) && !isPopoverQualifier(token.text) && !isOwnerTeamQualifier(token.text))
     .map((token) => token.text)
     .join(" ");
 }
@@ -150,6 +151,20 @@ export function isPopoverQualifier(text: string): boolean {
     default:
       return false;
   }
+}
+
+/** The owner-team: tokens of the search field, which the list request carries in filters.search. */
+export function ownerTeamTokens(raw: string): string {
+  return scanTokens(raw)
+    .filter((token) => isOwnerTeamQualifier(token.text))
+    .map((token) => token.text)
+    .join(" ");
+}
+
+/** An owner-team: qualifier, decided on this machine from CODEOWNERS and requested teams. */
+export function isOwnerTeamQualifier(text: string): boolean {
+  const parsed = scannedQualifiers(text)[0];
+  return parsed !== undefined && parsed.text === text && parsed.key === "owner-team";
 }
 
 /** A non-negated `sort:` qualifier. Other qualifiers leave the menu's Sort in charge. */
@@ -327,7 +342,7 @@ export function suggestionsFor(token: string, extra?: { teams?: readonly string[
 }
 
 function valueChoices(key: string, values: readonly string[], extra: { teams?: readonly string[]; assignees?: readonly string[] } | undefined): string[] {
-  const more = key === "team-review-requested" ? (extra?.teams ?? []) : key === "assignee" ? (extra?.assignees ?? []) : [];
+  const more = key === "team-review-requested" || key === "owner-team" ? (extra?.teams ?? []) : key === "assignee" ? (extra?.assignees ?? []) : [];
   const out = [...values];
   for (const value of more) {
     const trimmed = value.trim();

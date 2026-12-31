@@ -49,15 +49,29 @@ export function sizedAvatar(url: string): string {
   }
 }
 
-/** Overlapping avatars of who still has to review, with every name in the tooltip. */
-export function ReviewerAvatars({ reviewers }: { reviewers: PendingReviewer[] }) {
-  if (reviewers.length === 0) {
+/**
+ * CODEOWNERS teams of the changed files that GitHub has not requested, as
+ * reviewers. Drafts have none requested, so this is how their owner team shows.
+ */
+export function unrequestedOwnerTeams(reviewers: readonly Pick<PendingReviewer, "kind" | "login">[], ownerTeams: readonly string[] | undefined): PendingReviewer[] {
+  return (ownerTeams ?? [])
+    .filter((team) => !reviewers.some((reviewer) => reviewer.kind === "team" && reviewer.login.toLowerCase() === team.toLowerCase()))
+    .map((team) => ({ kind: "team" as const, login: team, name: null, avatar_url: null }));
+}
+
+/** Overlapping avatars of who still has to review, plus code owner teams not requested, with every name in the tooltip. */
+export function ReviewerAvatars({ reviewers, ownerTeams = [] }: { reviewers: PendingReviewer[]; ownerTeams?: readonly string[] }) {
+  const owners = unrequestedOwnerTeams(reviewers, ownerTeams);
+  const all = [...reviewers, ...owners];
+  if (all.length === 0) {
     return null;
   }
-  const { shown, more } = stackLayout(reviewers);
-  const label = `Waiting on ${reviewers.length} reviewer${reviewers.length === 1 ? "" : "s"}`;
+  const { shown, more } = stackLayout(all);
+  const waiting = `Waiting on ${reviewers.length} reviewer${reviewers.length === 1 ? '' : 's'}`;
+  const label = reviewers.length === 0 ? "Code owner teams" : waiting;
+  const lines = [...reviewers.map(reviewerLine), ...owners.map((team) => `${reviewerLine(team)} · code owner, not requested`)];
   return (
-    <Tooltip label={label} lines={reviewers.map(reviewerLine)} side="bottom" align="end">
+    <Tooltip label={label} lines={lines} side="bottom" align="end">
       <span
         role="group"
         tabIndex={0}
@@ -66,7 +80,7 @@ export function ReviewerAvatars({ reviewers }: { reviewers: PendingReviewer[] })
         className="flex h-5 items-center -space-x-1 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
       >
         {shown.map((reviewer) => (
-          <Avatar key={`${reviewer.kind}:${reviewer.login}`} reviewer={reviewer} />
+          <Avatar key={`${reviewer.kind}:${reviewer.login}`} reviewer={reviewer} owner={owners.includes(reviewer)} />
         ))}
         {more > 0 && (
           <span
@@ -81,11 +95,14 @@ export function ReviewerAvatars({ reviewers }: { reviewers: PendingReviewer[] })
   );
 }
 
-function Avatar({ reviewer }: { reviewer: PendingReviewer }) {
+function Avatar({ reviewer, owner = false }: { reviewer: PendingReviewer; owner?: boolean }) {
   const [failed, setFailed] = useState(false);
   // Teams are squares, users circles, so a fallback still says which is which.
   const shape = reviewer.kind === "team" ? "rounded-md" : "rounded-full";
-  const ring = `relative inline-flex h-5 w-5 shrink-0 overflow-hidden ring-2 ring-slate-950 ${shape}`;
+  // A code owner GitHub has not requested gets a dashed outline instead of the solid ring.
+  const ring = owner
+    ? `relative inline-flex h-5 w-5 shrink-0 overflow-hidden border border-dashed border-indigo-300/80 opacity-80 ${shape}`
+    : `relative inline-flex h-5 w-5 shrink-0 overflow-hidden ring-2 ring-slate-950 ${shape}`;
   if (reviewer.avatar_url && !failed) {
     return (
       <img
@@ -97,6 +114,7 @@ function Avatar({ reviewer }: { reviewer: PendingReviewer }) {
         draggable={false}
         onError={() => setFailed(true)}
         data-reviewer={reviewer.login}
+        data-owner={owner || undefined}
         className={`${ring} bg-slate-800 object-cover`}
       />
     );
@@ -105,6 +123,7 @@ function Avatar({ reviewer }: { reviewer: PendingReviewer }) {
     <span
       aria-hidden="true"
       data-reviewer={reviewer.login}
+        data-owner={owner || undefined}
       className={`${ring} items-center justify-center text-[9px] font-semibold leading-none ${reviewer.kind === "team" ? "bg-indigo-900 text-indigo-200" : "bg-slate-700 text-slate-200"}`}
     >
       {initials(reviewer)}

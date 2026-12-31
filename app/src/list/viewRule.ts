@@ -57,7 +57,7 @@ export function analyzeViewRule(raw: string): AnalyzedRule {
       continue;
     }
     qualifiers.push({ negated: token.negated, key: token.key, value: token.value });
-    if (token.key === "bump") {
+    if (token.key === "bump" || token.key === "owner-team") {
       showsFinished = showsFinished || finished(token);
       continue;
     }
@@ -149,6 +149,7 @@ export interface RuleRow {
   state: string;
   is_draft: boolean;
   pending_reviewers?: readonly { kind: string; login: string }[];
+  owner_teams?: readonly string[];
   assignees?: readonly { login: string }[];
 }
 
@@ -158,6 +159,7 @@ interface Facts {
   isDraft: boolean;
   due: boolean;
   teams: readonly string[];
+  ownerTeams: readonly string[];
   assignees: readonly string[];
   viewer: string;
 }
@@ -170,11 +172,42 @@ export function matchesLocalRule(row: RuleRow, due: boolean, raw: string, viewer
       isDraft: row.is_draft,
       due,
       teams: (row.pending_reviewers ?? []).filter((reviewer) => reviewer.kind === "team").map((reviewer) => reviewer.login),
+      ownerTeams: ownerTeamLogins(row),
       assignees: (row.assignees ?? []).map((person) => person.login),
       viewer,
     },
     raw,
   );
+}
+
+/** CODEOWNERS owner teams plus pending team reviewers. */
+export function ownerTeamLogins(row: Pick<RuleRow, "pending_reviewers" | "owner_teams">): string[] {
+  const out = [...(row.owner_teams ?? [])];
+  for (const reviewer of row.pending_reviewers ?? []) {
+    if (reviewer.kind === "team" && !out.some((known) => known.toLowerCase() === reviewer.login.toLowerCase())) {
+      out.push(reviewer.login);
+    }
+  }
+  return out;
+}
+
+/** True when every owner-team: qualifier in raw keeps a row with these owner teams. */
+export function matchesOwnerTeams(row: Pick<RuleRow, "pending_reviewers" | "owner_teams">, raw: string): boolean {
+  const tokens = scan(raw);
+  if (tokens === null) {
+    return true;
+  }
+  const wanted = tokens.filter((token) => token.key === "owner-team" && token.value !== "");
+  if (wanted.length === 0) {
+    return true;
+  }
+  const have = ownerTeamLogins(row);
+  const hit = (value: string) => have.some((team) => teamMatches(team, value));
+  const positive = wanted.filter((token) => !token.negated);
+  if (positive.length > 0 && !positive.some((token) => hit(token.value))) {
+    return false;
+  }
+  return !wanted.some((token) => token.negated && hit(token.value));
 }
 
 /** Repeated team or assignee qualifiers match if any one does. `no:assignee` joins the assignee group. */
@@ -184,6 +217,10 @@ function matchesFacts(facts: Facts, raw: string): boolean {
     return false;
   }
   const teams = tokens.filter((token) => !token.negated && token.key === "team-review-requested" && token.value !== "");
+  const owners = tokens.filter((token) => !token.negated && token.key === "owner-team" && token.value !== "");
+  if (owners.length > 0 && !owners.some((token) => facts.ownerTeams.some((team) => teamMatches(team, token.value)))) {
+    return false;
+  }
   const people = tokens.filter((token) => !token.negated && token.key === "assignee" && token.value !== "");
   const unassigned = tokens.some((token) => !token.negated && token.key === "no" && token.value.toLowerCase() === "assignee");
   if (teams.length > 0 && !teams.some((token) => facts.teams.some((team) => teamMatches(team, token.value)))) {
@@ -193,7 +230,7 @@ function matchesFacts(facts: Facts, raw: string): boolean {
   if ((people.length > 0 || unassigned) && !(personHit || (unassigned && facts.assignees.length === 0))) {
     return false;
   }
-  const rest = tokens.filter((token) => !teams.includes(token) && !people.includes(token) && !(unassigned && !token.negated && token.key === "no" && token.value.toLowerCase() === "assignee"));
+  const rest = tokens.filter((token) => !teams.includes(token) && !owners.includes(token) && !people.includes(token) && !(unassigned && !token.negated && token.key === "no" && token.value.toLowerCase() === "assignee"));
   return rest.every((token) => matchToken(token, facts, true));
 }
 
@@ -207,7 +244,7 @@ export function matchesBumpOnly(due: boolean, raw: string): boolean {
   if (tokens === null) {
     return false;
   }
-  const facts: Facts = { involvement: 0, state: "open", isDraft: false, due, teams: [], assignees: [], viewer: "" };
+  const facts: Facts = { involvement: 0, state: "open", isDraft: false, due, teams: [], ownerTeams: [], assignees: [], viewer: "" };
   return tokens.every((token) => token.key !== "bump" || matchToken(token, facts, false));
 }
 
@@ -215,7 +252,7 @@ function localPair(key: string, value: string): boolean {
   if (value === "") {
     return false;
   }
-  if (key === "team-review-requested" || key === "assignee") {
+  if (key === "team-review-requested" || key === "assignee" || key === "owner-team") {
     return true;
   }
   const folded = value.toLowerCase();
@@ -295,6 +332,9 @@ function matchToken(token: Token, facts: Facts, strict: boolean): boolean {
       break;
     case "team-review-requested":
       positive = token.value !== "" && facts.teams.some((team) => teamMatches(team, token.value));
+      break;
+    case "owner-team":
+      positive = token.value !== "" && facts.ownerTeams.some((team) => teamMatches(team, token.value));
       break;
     case "assignee":
       positive = token.value !== "" ? assigneeHit(facts, token.value) : !strict;

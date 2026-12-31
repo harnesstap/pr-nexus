@@ -21,7 +21,7 @@ import { Expander } from "./Expander";
 import { NoteSection } from "./NoteSection";
 import { draftView, type DraftView } from "./draft";
 import { beginDraftFlip, offerOverview, settleDraftCall, settleDraftFlip, takeGeneration } from "./draftRecord";
-import { peopleGroups, PeopleRow, requiredSeats } from "./People";
+import { ownerSeatTeams, peopleGroups, PeopleRow, requiredSeats } from "./People";
 import { SlackLine } from "./SlackLine";
 import { StatCards, VerdictIcon } from "./StatCards";
 import { applyQueueVerdict } from "./mergeQueue";
@@ -406,7 +406,7 @@ export function DetailPanel({ api, row, version, onClose, onOpen, onRequestRevie
             )}
             {!ephemeral && <StackSection api={api} prId={row.id} onOpen={(id) => onOpenPr?.(id)} />}
             <PeopleRow
-              groups={peopleGroups(overview, detail ? requiredSeats(overview.reviewers, detail.mandatory_teams, detail.approved_teams, detail.owner_groups) : [])}
+              groups={peopleGroups(overview, detail ? requiredSeats(overview.reviewers, ownerSeatTeams(detail?.mandatory_teams ?? [], detail?.owner_groups ?? [], row.owner_teams), detail?.approved_teams ?? [], detail?.owner_groups ?? []) : [])}
               missing={missingApprovals(overview, detail)}
             />
           </>

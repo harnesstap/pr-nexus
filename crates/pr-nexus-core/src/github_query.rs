@@ -148,7 +148,10 @@ fn is_local_only_token(token: &str) -> bool {
         return false;
     }
     let body = token.strip_prefix('-').unwrap_or(token);
-    colon_outside_quotes(body).is_some_and(|at| body[..at].eq_ignore_ascii_case("bump"))
+    colon_outside_quotes(body).is_some_and(|at| {
+        let key = &body[..at];
+        key.eq_ignore_ascii_case("bump") || key.eq_ignore_ascii_case("owner-team")
+    })
 }
 
 /// Resolves dates, `@me`, `sort:`, and `is:pr`. `me` is that account's login;
