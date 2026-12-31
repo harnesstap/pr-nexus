@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { Toast } from "../list/model";
 import type { Api, BulkCard, BulkPreview, BulkRequest, BulkResult } from "../api";
@@ -548,55 +548,212 @@ test("skips the Slack round when every name is already cached", async () => {
   expect(calls.previews[0].cached_names).toBe(true);
 });
 
-test("a PR held by running checks says so and Send anyway plans it again with that PR allowed", async () => {
+function heldByChecks() {
   const { api, calls } = fake();
   const held: Api = {
     ...api,
     bulkPreview: (request: BulkRequest) =>
       api.bulkPreview(request).then((planned) =>
-        request.allow_pending?.includes(3)
-          ? { ...planned, pr_warnings: [{ kind: "pending" as const, pr_id: 3, number: 44, message: "#44 still has checks running. It will be sent anyway." }] }
+        request.include_pending && !request.exclude_pending?.includes(3)
+          ? {
+              ...planned,
+              cards: planned.cards.map((item) => ({ ...item, messages: item.messages.map((message, index) => (index === 0 ? { ...message, prs: [...message.prs, pr(3, 44, "Wait for CI")] } : message)) })),
+              pr_warnings: [{ kind: "pending" as const, pr_id: 3, number: 44, message: "#44 still has checks running." }],
+              skipped: [],
+            }
           : { ...planned, skipped: [{ pr: pr(3, 44, "Wait for CI"), detail: "Blocked: check ci is pending", pending_checks: ["ci"] }] },
       ),
   };
-  render(<BulkDialog api={held} prIds={[1, 2, 3]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  return { api: held, calls };
+}
+
+test("a PR held only by running checks is in the message by default, with a badge and Leave out", async () => {
+  const { api, calls } = heldByChecks();
+  render(<BulkDialog api={api} prIds={[1, 2, 3]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
   await screen.findByText("Bump #42");
-  expect(screen.getByText(/#44 Wait for CI: check ci still running/)).toBeInTheDocument();
-  expect(screen.getByText("Checks running")).toBeInTheDocument();
-  expect(calls.previews[0]?.allow_pending).toBeUndefined();
-  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-  expect(await screen.findByText("#44 still has checks running. It will be sent anyway.")).toBeInTheDocument();
-  expect(calls.previews.at(-1)?.allow_pending).toEqual([3]);
-  expect(screen.queryByRole("button", { name: "Send anyway" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Send 2 messages" }));
-  await screen.findByText("Bumped in the thread");
-  expect(calls.sends[0]?.[0].allow_pending).toEqual([3]);
+  expect(calls.previews[0]?.include_pending).toBe(true);
+  expect(screen.getByTestId("checks-running-badge")).toHaveTextContent("Checks running");
+  expect(screen.queryByRole("region", { name: "Skipped" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add to message" })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Leave out #44" }));
+  expect(await screen.findByRole("region", { name: "Skipped" })).toHaveTextContent("Left out");
+  expect(calls.previews.at(-1)?.exclude_pending).toEqual([3]);
+  expect(screen.queryByTestId("checks-running-badge")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
+  await screen.findByTestId("checks-running-badge");
+  expect(calls.previews.at(-1)?.exclude_pending).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
+  await waitFor(() => expect(calls.sends).toHaveLength(1));
+  expect(calls.sends[0][0].include_pending).toBe(true);
 });
 
-test("Undo takes the PR back out of the send", async () => {
-  const { api, calls } = fake();
-  const held: Api = {
-    ...api,
-    bulkPreview: (request: BulkRequest) =>
-      api.bulkPreview(request).then((planned) =>
-        request.allow_pending?.includes(3)
-          ? { ...planned, pr_warnings: [{ kind: "pending" as const, pr_id: 3, number: 44, message: "#44 still has checks running. It will be sent anyway." }] }
-          : { ...planned, skipped: [{ pr: pr(3, 44, "Wait for CI"), detail: "Blocked: check ci is pending", pending_checks: ["ci"] }] },
-      ),
-  };
-  render(<BulkDialog api={held} prIds={[1, 2, 3]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
-  await screen.findByText("Bump #42");
-  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-  await screen.findByText("#44 still has checks running. It will be sent anyway.");
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  await screen.findByRole("button", { name: "Send anyway" });
-  expect(calls.previews.at(-1)?.allow_pending).toEqual([]);
-});
-
-test("a skip for another reason has no Send anyway", async () => {
+test("a skip for another reason has no Add to message", async () => {
   const { api } = fake();
   render(<BulkDialog api={api} prIds={[1, 2, 3]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
   await screen.findByText("Bump #42");
   expect(screen.getByText(/#44 Draft work: Not open/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Send anyway" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add to message" })).not.toBeInTheDocument();
+});
+
+const web = { workspace: "acme", channel_id: "C0ACME0001", channel_name: "web-reviews" };
+const apiReviews = { workspace: "acme", channel_id: "C0ACME0002", channel_name: "api-reviews" };
+
+/** Two channel cards; a channel note is appended like the backend does. */
+function twoChannels() {
+  const calls = { previews: [] as BulkRequest[], sends: [] as [BulkRequest, string[]][] };
+  const base = fake().api;
+  const api = {
+    ...base,
+    bulkPreview: (request: BulkRequest): Promise<BulkPreview> => {
+      calls.previews.push(request);
+      const note = (channel: string) => request.channel_notes?.find((item) => item.channel_id === channel)?.text.trim() ?? "";
+      const withNote = (text: string, extra: string) => (extra ? `${text}\n\n${extra}\n` : text);
+      return Promise.resolve({
+        cards: [
+          {
+            target: web,
+            messages: [{ action: "request", prs: [pr(1, 42, "Add passkeys"), pr(2, 43, "Fix login")], text: withNote("Hello web\nThanks!", note(web.channel_id)), permalink: null }],
+            warnings: [],
+            signed_in: true,
+            single_top_level: false,
+            can_switch: false,
+            fingerprint: note(web.channel_id) ? "fp-web-noted" : "fp-web",
+          },
+          {
+            target: apiReviews,
+            messages: [{ action: "request", prs: [pr(3, 44, "Add tracing")], text: withNote("Hello api\nThanks!", note(apiReviews.channel_id)), permalink: null }],
+            warnings: [],
+            signed_in: true,
+            single_top_level: false,
+            can_switch: false,
+            fingerprint: note(apiReviews.channel_id) ? "fp-api-noted" : "fp-api",
+          },
+        ],
+        skipped: [],
+        pr_warnings: [],
+        groups: [
+          { pr_id: 1, number: 42, group_id: "g1", pattern: "*", teams: ["acme/web", "acme/web-staff"], selected: "acme/web", hint: null, channel_id: web.channel_id, workspace: "acme" },
+          { pr_id: 2, number: 43, group_id: "g1", pattern: "*", teams: ["acme/web-staff", "acme/web"], selected: "acme/web", hint: null, channel_id: web.channel_id, workspace: "acme" },
+          { pr_id: 3, number: 44, group_id: "g2", pattern: "/api/", teams: ["acme/api", "acme/platform"], selected: "acme/api", hint: null, channel_id: apiReviews.channel_id, workspace: "acme" },
+          { pr_id: 4, number: 45, group_id: "g3", pattern: "/infra/", teams: ["acme/infra", "acme/platform"], selected: "acme/platform", hint: null, channel_id: apiReviews.channel_id, workspace: "acme" },
+        ],
+      });
+    },
+    sendBulk: (request: BulkRequest, fingerprints: string[]): Promise<BulkResult> => {
+      calls.sends.push([request, fingerprints]);
+      return Promise.resolve({ batch_id: "bulk-2", results: [], indicators: [], marked_ready: [] });
+    },
+  } as unknown as Api;
+  return { api, calls };
+}
+
+test("a note on one channel card is previewed and sent for that channel only", async () => {
+  const { api, calls } = twoChannels();
+  render(<BulkDialog api={api} prIds={[1, 2, 3, 4]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  await screen.findByText(/Hello web/);
+  const note = screen.getByRole("textbox", { name: "Note for #web-reviews" });
+  fireEvent.change(note, { target: { value: "Please look before Friday" } });
+  const previews = screen.getAllByLabelText("Message preview");
+  expect(previews[0]).toHaveTextContent("Please look before Friday");
+  expect(previews[1]).not.toHaveTextContent("Please look before Friday");
+  expect(screen.getByRole("textbox", { name: "Note for #api-reviews" })).toHaveValue("");
+
+  fireEvent.click(screen.getByRole("button", { name: "Send 2 messages" }));
+  await waitFor(() => expect(calls.sends).toHaveLength(1));
+  expect(calls.sends[0][0].channel_notes).toEqual([{ workspace: "acme", channel_id: "C0ACME0001", text: "Please look before Friday" }]);
+  expect(calls.sends[0][1]).toEqual(["fp-web-noted", "fp-api"]);
+});
+
+test("without a channel note the send keeps the previewed fingerprints", async () => {
+  const { api, calls } = twoChannels();
+  render(<BulkDialog api={api} prIds={[1, 2, 3, 4]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  await screen.findByText(/Hello web/);
+  fireEvent.click(screen.getByRole("button", { name: "Send 2 messages" }));
+  await waitFor(() => expect(calls.sends).toHaveLength(1));
+  expect(calls.sends[0][0].channel_notes).toEqual([]);
+  expect(calls.sends[0][1]).toEqual(["fp-web", "fp-api"]);
+});
+
+test("identical team choices on one card are one row, and different ones are labelled with their PRs", async () => {
+  const { api, calls } = twoChannels();
+  render(<BulkDialog api={api} prIds={[1, 2, 3, 4]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  const webCard = await screen.findByRole("region", { name: /#web-reviews/ });
+  // #42 and #43 offer the same two teams with the same pick: one row, no label.
+  expect(webCard.querySelectorAll('[role="group"]')).toHaveLength(1);
+  expect(webCard).not.toHaveTextContent("#42 ·");
+
+  const apiCard = screen.getByRole("region", { name: /#api-reviews/ });
+  expect(apiCard.querySelectorAll('[role="group"]')).toHaveLength(2);
+  expect(apiCard).toHaveTextContent("#44 ·");
+  expect(apiCard).toHaveTextContent("#45 ·");
+
+  // Picking on the merged row applies to both PRs.
+  fireEvent.click(within(webCard).getByRole("button", { name: "@acme/web-staff" }));
+  await waitFor(() =>
+    expect(calls.previews.at(-1)?.group_choices).toEqual([
+      { pr_id: 1, group_id: "g1", team: "acme/web-staff" },
+      { pr_id: 2, group_id: "g1", team: "acme/web-staff" },
+    ]),
+  );
+});
+
+test("while owners are still being checked, skipped PRs and Nothing to send wait for the live plan", async () => {
+  const base = fake().api;
+  let release: (preview: BulkPreview) => void = () => undefined;
+  const live = new Promise<BulkPreview>((resolve) => {
+    release = resolve;
+  });
+  const cached: BulkPreview = {
+    cards: [],
+    skipped: [{ pr: pr(1, 42, "Add passkeys"), detail: "No mapped channel for its teams. Request it alone, or send all to one channel." }],
+    pr_warnings: [],
+    owners_pending: true,
+  };
+  const settled: BulkPreview = {
+    cards: [{ ...card(true), fingerprint: "fp-live" }],
+    skipped: [],
+    pr_warnings: [],
+  };
+  const previews: BulkRequest[] = [];
+  const api = {
+    ...base,
+    bulkPreview: (request: BulkRequest) => {
+      previews.push(request);
+      return request.cached_names ? Promise.resolve(cached) : live;
+    },
+  } as unknown as Api;
+  render(<BulkDialog api={api} prIds={[1, 2]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  expect(await screen.findByText("Checking owners and channel names…")).toBeInTheDocument();
+  expect(previews.some((request) => request.cached_names === false)).toBe(true);
+  expect(screen.queryByText("Nothing to send.")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Skipped" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Send/ })).toBeDisabled();
+  expect(screen.getByText("Send is available once the team channels are found.")).toBeInTheDocument();
+
+  await act(async () => {
+    release(settled);
+  });
+  expect(await screen.findByText("Two PRs please")).toBeInTheDocument();
+  expect(screen.queryByText("Checking owners and channel names…")).not.toBeInTheDocument();
+  expect(screen.queryByText("Send is available once the team channels are found.")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send 1 message" })).toBeEnabled();
+});
+
+test("a settled plan with no channel shows Nothing to send and the skipped PRs", async () => {
+  const base = fake().api;
+  const api = {
+    ...base,
+    bulkPreview: () =>
+      Promise.resolve({
+        cards: [],
+        skipped: [{ pr: pr(1, 42, "Add passkeys"), detail: "No mapped channel for its teams. Request it alone, or send all to one channel." }],
+        pr_warnings: [],
+      }),
+  } as unknown as Api;
+  render(<BulkDialog api={api} prIds={[1]} onClose={() => undefined} onSent={() => undefined} onOpen={() => undefined} />);
+  expect(await screen.findByText("Nothing to send.")).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Skipped" })).toHaveTextContent("No mapped channel for its teams.");
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });

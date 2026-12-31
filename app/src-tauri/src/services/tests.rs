@@ -2545,6 +2545,42 @@ fn bulk_offers_send_anyway_for_pending_checks_and_sends_when_chosen() {
     assert_eq!(slack.posts.lock().unwrap().len(), 1);
 }
 
+/// Bulk dialog: `include_pending` puts a PR held only by running checks in
+/// its channel's message by default, with the pending note. Listing it in
+/// `exclude_pending` leaves it out again. Without the flag (agents) it stays
+/// skipped.
+#[test]
+fn bulk_includes_pending_checks_by_default_when_asked_and_can_leave_one_out() {
+    let fx = fixture("pending-bulk-included");
+    let state = &fx.state;
+    connect_fake_workspace(state);
+    let slack = Arc::new(FakeSlack::default());
+    let github = Arc::new(CountingGithub::default());
+    let id = pr_id(state, 2);
+    let mut request = one_channel_request(&[id], false);
+    request.include_pending = true;
+
+    let preview = bulk::preview_with(state, &slack, &github, &request).unwrap();
+    assert!(preview.skipped.is_empty(), "{:?}", preview.skipped);
+    assert_eq!(preview.cards.len(), 1);
+    assert!(
+        preview
+            .pr_warnings
+            .iter()
+            .any(|w| w.pr_id == id && w.kind == "pending"),
+        "{:?}",
+        preview.pr_warnings
+    );
+
+    let mut left_out = request.clone();
+    left_out.exclude_pending = vec![id];
+    let preview = bulk::preview_with(state, &slack, &github, &left_out).unwrap();
+    assert!(preview.cards.is_empty(), "{:?}", preview.cards);
+    assert_eq!(preview.skipped.len(), 1);
+    assert!(!preview.skipped[0].pending_checks.is_empty());
+    assert!(slack.posts.lock().unwrap().is_empty());
+}
+
 /// An open pull request the demo viewer (`ada`) authored.
 fn own_open_pr(state: &AppState) -> i64 {
     prs::list_prs(state, &PrFilter::default())
