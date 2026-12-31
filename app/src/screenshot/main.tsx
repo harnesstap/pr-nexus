@@ -478,6 +478,15 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   bulk_preview: (args) => {
     const request = args.request as BulkRequest;
+    if ((window as { __batchNote?: boolean }).__batchNote === true) {
+      return batchNotePreview(request);
+    }
+    if ((window as { __batchPending?: boolean }).__batchPending === true) {
+      return batchPendingPreview(request);
+    }
+    if ((window as { __batchProgress?: boolean }).__batchProgress === true) {
+      return batchProgressPreview(request);
+    }
     const picked = rows.filter((item) => request.pr_ids.includes(item.id));
     const scene = (window as { __readyPreview?: boolean }).__readyPreview === true;
     const cleared = (window as { __ciCleared?: number[] }).__ciCleared ?? [];
@@ -750,3 +759,105 @@ createRoot(root).render(
     <ErrorBoundary>{crash ? <CrashForScreenshot /> : <App />}</ErrorBoundary>
   </StrictMode>,
 );
+
+/**
+ * Batch dialog scene: two channels. #479 and #131 go to #web-reviews and offer
+ * the same two teams (one merged chip row); #77 and #79 go to #api-reviews with
+ * different team choices (two labelled rows). Channel notes are appended like
+ * the backend does.
+ */
+function batchNotePreview(request: BulkRequest) {
+  const web = { workspace: "acme", team_id: "T0ACME0001", workspace_name: "Acme", channel_id: "C0ACME0001", channel_name: "web-reviews" };
+  const apiChannel = { workspace: "acme", team_id: "T0ACME0001", workspace_name: "Acme", channel_id: "C0ACME0002", channel_name: "api-reviews" };
+  const pick = (ids: number[]) =>
+    rows
+      .filter((item) => ids.includes(item.id) && request.pr_ids.includes(item.id))
+      .map((item) => ({ pr_id: item.id, number: item.number, title: item.title, repo: item.repo }));
+  const text = (prs: { number: number; title: string; repo: string }[], channel: string) => {
+    const note = request.channel_notes?.find((item) => item.channel_id === channel)?.text.trim() ?? "";
+    const body = `Hello team\nCould someone please review these pull requests?\n${prs
+      .map((item) => `• \`${item.title}\`\nhttps://github.com/${item.repo}/pull/${item.number}`)
+      .join("\n")}\nThanks!\n`;
+    return note ? `${body.trimEnd()}\n\n${note}\n` : body;
+  };
+  const choice = (group_id: string, fallback: string) => request.group_choices?.find((item) => item.group_id === group_id)?.team ?? fallback;
+  const webTeam = choice("web-owners", "acme/web-foundation");
+  const cards = [];
+  const groups = [];
+  const webPrs = pick([2, 3]);
+  if (webPrs.length > 0) {
+    cards.push({ target: web, messages: [{ action: "request", prs: webPrs, text: text(webPrs, web.channel_id), permalink: null }], warnings: [], signed_in: true, single_top_level: false, can_switch: false, fingerprint: `fp-web-${webTeam}` });
+    for (const item of webPrs) {
+      groups.push({ pr_id: item.pr_id, number: item.number, group_id: "web-owners", pattern: "*", teams: ["acme/web-foundation", "acme/web-platform-staff"], selected: webTeam, hint: null, channel_id: web.channel_id, workspace: "acme" });
+    }
+  }
+  const apiPrs = pick([5, 6]);
+  if (apiPrs.length > 0) {
+    cards.push({ target: apiChannel, messages: [{ action: "request", prs: apiPrs, text: text(apiPrs, apiChannel.channel_id), permalink: null }], warnings: [], signed_in: true, single_top_level: false, can_switch: false, fingerprint: "fp-api" });
+    const sets: Record<number, [string, string[]]> = {
+      5: ["auth-owners", ["acme/auth", "acme/platform"]],
+      6: ["infra-owners", ["acme/infra", "acme/platform"]],
+    };
+    for (const item of apiPrs) {
+      const [group_id, teams] = sets[item.pr_id];
+      groups.push({ pr_id: item.pr_id, number: item.number, group_id, pattern: "*", teams, selected: choice(group_id, teams[0]), hint: null, channel_id: apiChannel.channel_id, workspace: "acme" });
+    }
+  }
+  return { cards, groups, skipped: [], pr_warnings: [] };
+}
+
+/**
+ * Batch dialog scene where the first plan comes from stored owners: four
+ * drafts look unmapped until the live pass finds their team channels. The
+ * live answer waits for `window.__releaseBatchProgress()`.
+ */
+function batchProgressPreview(request: BulkRequest) {
+  const drafts = rows.filter((item) => [8, 9, 10, 11].includes(item.id) && request.pr_ids.includes(item.id));
+  const prs = drafts.map((item) => ({ pr_id: item.id, number: item.number, title: item.title, repo: item.repo }));
+  const warnings = drafts.map((item) => ({ kind: "draft" as const, pr_id: item.id, number: item.number, message: "" }));
+  if (request.cached_names) {
+    return {
+      cards: [],
+      skipped: prs.map((item) => ({ pr: item, detail: "No mapped channel for its teams. Request it alone, or send all to one channel." })),
+      pr_warnings: warnings,
+      owners_pending: true,
+    };
+  }
+  const target = { workspace: "acme", team_id: "T0ACME0001", workspace_name: "Acme", channel_id: "C0ACME0003", channel_name: "mobile-reviews" };
+  const text = `Hello team\nCould someone please review these pull requests?\n${drafts
+    .map((item) => `• \`${item.title}\`\nhttps://github.com/${item.repo}/pull/${item.number}`)
+    .join("\n")}\nThanks!\n`;
+  const settled = {
+    cards: [{ target, messages: [{ action: "request", prs, text, permalink: null }], warnings: [], signed_in: true, single_top_level: false, can_switch: false, fingerprint: "fp-progress" }],
+    groups: prs.map((item) => ({ pr_id: item.pr_id, number: item.number, group_id: "mobile-owners", pattern: "*", teams: ["acme/mobile", "acme/mobile-staff"], selected: "acme/mobile", hint: null, channel_id: target.channel_id, workspace: "acme" })),
+    skipped: [],
+    pr_warnings: warnings,
+  };
+  return new Promise((resolve) => {
+    (window as { __releaseBatchProgress?: () => void }).__releaseBatchProgress = () => resolve(settled);
+  });
+}
+
+/**
+ * Batch dialog scene: #479, #131 and #77 go to #web-reviews; #79 has checks
+ * still running and is included by default unless left out.
+ */
+function batchPendingPreview(request: BulkRequest) {
+  const web = { workspace: "acme", team_id: "T0ACME0001", workspace_name: "Acme", channel_id: "C0ACME0001", channel_name: "web-reviews" };
+  const leftOut = request.exclude_pending?.includes(6) ?? false;
+  const ids = leftOut ? [2, 3, 5] : [2, 3, 5, 6];
+  const picked = rows.filter((item) => ids.includes(item.id) && request.pr_ids.includes(item.id));
+  const prs = picked.map((item) => ({ pr_id: item.id, number: item.number, title: item.title, repo: item.repo }));
+  const held = rows.find((item) => item.id === 6)!;
+  const text = `Hello team\nCould someone please review these pull requests?\n${picked
+    .map((item) => `• \`${item.title}\`\nhttps://github.com/${item.repo}/pull/${item.number}`)
+    .join("\n")}\nThanks!\n`;
+  return {
+    cards: prs.length === 0 ? [] : [{ target: web, messages: [{ action: "request", prs, text, permalink: null }], warnings: [], signed_in: true, single_top_level: false, can_switch: false, fingerprint: `fp-pending-${leftOut}` }],
+    skipped:
+      leftOut && request.pr_ids.includes(6)
+        ? [{ pr: { pr_id: 6, number: held.number, title: held.title, repo: held.repo }, detail: "Blocked: check ci is pending", pending_checks: ["ci"] }]
+        : [],
+    pr_warnings: !leftOut && request.pr_ids.includes(6) ? [{ kind: "pending", pr_id: 6, number: held.number, message: "#79 still has checks running." }] : [],
+  };
+}

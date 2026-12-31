@@ -133,6 +133,30 @@ const repoFilterDir = repoFilterFlag === -1 ? null : process.argv[repoFilterFlag
 if (repoFilterFlag !== -1 && !repoFilterDir) {
   throw new Error("--repo-filter needs an output directory");
 }
+// `--batch-note <dir>` saves the batch dialog with two channels, a note typed on
+// the first one, identical team choices merged into one row, and different
+// choices labelled with their PRs (batch-note.png).
+// `--batch-progress <dir>` saves the batch dialog while the team channels are
+// still being checked from stored owners, then once the live plan settled
+// (batch-progress-checking.png, batch-progress-settled.png).
+const batchProgressFlag = process.argv.indexOf("--batch-progress");
+const batchProgressDir = batchProgressFlag === -1 ? null : process.argv[batchProgressFlag + 1];
+if (batchProgressFlag !== -1 && !batchProgressDir) {
+  throw new Error("--batch-progress needs an output directory");
+}
+// `--batch-pending <dir>` saves the batch dialog with a PR whose checks are
+// still running included by default (batch-pending-included.png), then left
+// out (batch-pending-left-out.png).
+const batchPendingFlag = process.argv.indexOf("--batch-pending");
+const batchPendingDir = batchPendingFlag === -1 ? null : process.argv[batchPendingFlag + 1];
+if (batchPendingFlag !== -1 && !batchPendingDir) {
+  throw new Error("--batch-pending needs an output directory");
+}
+const batchNoteFlag = process.argv.indexOf("--batch-note");
+const batchNoteDir = batchNoteFlag === -1 ? null : process.argv[batchNoteFlag + 1];
+if (batchNoteFlag !== -1 && !batchNoteDir) {
+  throw new Error("--batch-note needs an output directory");
+}
 const readyPreviewFlag = process.argv.indexOf("--ready-preview");
 const readyPreviewDir = readyPreviewFlag === -1 ? null : process.argv[readyPreviewFlag + 1];
 if (readyPreviewFlag !== -1 && !readyPreviewDir) {
@@ -342,6 +366,76 @@ async function slackDraftShots(page, dir) {
 }
 
 /** Bulk preview before and after Mark all ready, with one real CI block left. */
+async function batchProgressShots(page, dir) {
+  mkdirSync(dir, { recursive: true });
+  const dialog = page.getByRole("dialog");
+  for (const title of [
+    "Bump the minimum OS version",
+    "Offline cart sync",
+    "Crash on empty wishlist",
+    "chore(infra): rotate the staging database credentials and move them to the secrets manager",
+  ]) {
+    await page.getByRole("checkbox", { name: `Select ${title}` }).first().check();
+  }
+  await page.getByRole("button", { name: "Request / bump on Slack" }).first().click();
+  await dialog.getByText("Checking owners and channel names…").waitFor();
+  const save = async (name) => {
+    await page.waitForTimeout(300);
+    const box = await dialog.boundingBox();
+    await page.screenshot({ path: resolve(dir, `batch-progress-${name}.png`), clip: box ?? undefined });
+    console.log(`wrote batch-progress-${name}.png`);
+  };
+  await save("checking");
+  await page.evaluate(() => globalThis.__releaseBatchProgress?.());
+  await dialog.getByLabel("Message preview").first().waitFor();
+  await save("settled");
+}
+
+async function batchPendingShots(page, dir) {
+  mkdirSync(dir, { recursive: true });
+  const dialog = page.getByRole("dialog");
+  for (const title of [
+    "Add address autocomplete to checkout",
+    "fix: expose order totals in the cart API so the mobile client stops recomputing tax",
+    "Register passkeys from account settings",
+    "WebAuthn challenge store in Redis",
+  ]) {
+    await page.getByRole("checkbox", { name: `Select ${title}` }).first().check();
+  }
+  await page.getByRole("button", { name: "Request / bump on Slack" }).first().click();
+  await dialog.getByTestId("checks-running-badge").waitFor();
+  const save = async (name) => {
+    await page.waitForTimeout(300);
+    const box = await dialog.boundingBox();
+    await page.screenshot({ path: resolve(dir, `batch-pending-${name}.png`), clip: box ?? undefined });
+    console.log(`wrote batch-pending-${name}.png`);
+  };
+  await save("included");
+  await dialog.getByRole("button", { name: "Leave out #79" }).click();
+  await dialog.getByRole("button", { name: "Add to message" }).waitFor();
+  await save("left-out");
+}
+
+async function batchNoteShots(page, dir) {
+  mkdirSync(dir, { recursive: true });
+  const dialog = page.getByRole("dialog");
+  for (const title of [
+    "Add address autocomplete to checkout",
+    "fix: expose order totals in the cart API so the mobile client stops recomputing tax",
+    "Register passkeys from account settings",
+    "WebAuthn challenge store in Redis",
+  ]) {
+    await page.getByRole("checkbox", { name: `Select ${title}` }).first().check();
+  }
+  await page.getByRole("button", { name: "Request / bump on Slack" }).first().click();
+  await dialog.getByLabel("Message preview").first().waitFor();
+  await dialog.getByRole("textbox", { name: "Note for #web-reviews" }).fill("Heads-up: the checkout change touches the tax rounding, please check that first.");
+  await page.waitForTimeout(300);
+  const box = await dialog.boundingBox();
+  await page.screenshot({ path: resolve(dir, "batch-note.png"), clip: box ?? undefined });
+  console.log("wrote batch-note.png");
+}
+
 async function readyPreviewShots(page, dir) {
   mkdirSync(dir, { recursive: true });
   const dialog = page.getByRole("dialog");
@@ -1029,6 +1123,21 @@ try {
   }
   const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
   page.on("pageerror", (err) => console.error("page error:", err.message));
+  if (batchProgressDir) {
+    await page.addInitScript(() => {
+      globalThis.__batchProgress = true;
+    });
+  }
+  if (batchPendingDir) {
+    await page.addInitScript(() => {
+      globalThis.__batchPending = true;
+    });
+  }
+  if (batchNoteDir) {
+    await page.addInitScript(() => {
+      globalThis.__batchNote = true;
+    });
+  }
   if (slackDraftDir || readyPreviewDir) {
     // #58 (row 12) is a draft too, for the bulk dialog.
     await page.addInitScript((ready) => {
@@ -1052,6 +1161,12 @@ try {
   await page.getByRole("group", { name: "Quick filters" }).waitFor();
   if (repoFilterDir) {
     await repoFilterShots(page, resolve(repoFilterDir));
+  } else if (batchProgressDir) {
+    await batchProgressShots(page, resolve(batchProgressDir));
+  } else if (batchPendingDir) {
+    await batchPendingShots(page, resolve(batchPendingDir));
+  } else if (batchNoteDir) {
+    await batchNoteShots(page, resolve(batchNoteDir));
   } else if (readyPreviewDir) {
     await readyPreviewShots(page, resolve(readyPreviewDir));
   } else if (slackDraftDir) {
@@ -1098,7 +1213,7 @@ try {
         .click();
     }
   }
-  if (!tooltipsDir && !scenesDir && !branchDir && !slackDraftDir && !repoFilterDir && !readyPreviewDir && !closePrDir) {
+  if (!tooltipsDir && !scenesDir && !branchDir && !slackDraftDir && !repoFilterDir && !readyPreviewDir && !batchNoteDir && !batchProgressDir && !batchPendingDir && !closePrDir) {
     await page.waitForTimeout(500);
     await page.screenshot({ path: out });
     console.log(`wrote ${out} (${Math.round(statSync(out).size / 1024)} KB)`);

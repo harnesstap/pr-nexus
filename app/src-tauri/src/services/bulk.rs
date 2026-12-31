@@ -73,6 +73,10 @@ pub struct BulkRequest {
     /// The preview and the send use the same notes, so the fingerprint covers them.
     #[serde(default)]
     pub notes: Vec<BumpNote>,
+    /// Optional note per channel card, appended after a blank line to every
+    /// message of that card (after any pull request notes). Blank notes change nothing.
+    #[serde(default)]
+    pub channel_notes: Vec<ChannelNote>,
     /// Mark draft pull requests ready for review just before their messages
     /// go out (§7.9). Off for agents: marking ready is a GitHub write.
     #[serde(default)]
@@ -82,6 +86,24 @@ pub struct BulkRequest {
     /// for agents.
     #[serde(default)]
     pub allow_pending: Vec<i64>,
+    /// Include every pull request whose only blocker is running checks, like
+    /// `allow_pending` for all of them. The batch dialog sets it; agents keep
+    /// the default (off) unless they list the PR in `allow_pending`.
+    #[serde(default)]
+    pub include_pending: bool,
+    /// With `include_pending`, pull requests the user left out. They are
+    /// skipped like before.
+    #[serde(default)]
+    pub exclude_pending: Vec<i64>,
+}
+
+/// A note the sender added for one channel card, by the channel the card shows.
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct ChannelNote {
+    #[serde(default)]
+    pub workspace: String,
+    pub channel_id: String,
+    pub text: String,
 }
 
 /// A note the sender added for one pull request. Blank notes change nothing.
@@ -316,6 +338,7 @@ pub fn send_with_vcs(
                 .collect();
             plan = batch::plan_batch(&state.store, &rest, skipped, &options, Utc::now())?;
             apply_notes(&mut plan, &request.notes);
+            apply_channel_notes(&mut plan, &request.channel_notes);
             for card in &plan.cards {
                 if changed.contains(&(
                     card.target.workspace.clone(),
@@ -913,7 +936,9 @@ fn plan_inputs(
                 }
             }
         };
-        let blocked = if request.allow_pending.contains(&pr.id.0) {
+        let allowed = request.allow_pending.contains(&pr.id.0)
+            || (request.include_pending && !request.exclude_pending.contains(&pr.id.0));
+        let blocked = if allowed {
             without_pending_checks(blocked)
         } else {
             blocked
@@ -1079,6 +1104,7 @@ fn plan_inputs(
     };
     let mut plan = batch::plan_batch(&state.store, &inputs, skipped.clone(), &options, Utc::now())?;
     apply_notes(&mut plan, &request.notes);
+    apply_channel_notes(&mut plan, &request.channel_notes);
     Ok(Planning {
         parts: (plan, prs, moved, group_views),
         inputs,
@@ -1114,6 +1140,58 @@ fn apply_notes(plan: &mut BatchPlan, notes: &[BumpNote]) {
             message.wire_text = append(&message.wire_text);
         }
     }
+}
+
+/// Append each channel card's note to every message of that card.
+///
+/// The note is matched to the card by the channel it shows (workspace and
+/// channel id, case-insensitive; an empty workspace matches any). Same blank
+/// line and Slack bullets as the pull request notes. When several entries name
+/// one card, the last non-blank one wins.
+fn apply_channel_notes(plan: &mut BatchPlan, notes: &[ChannelNote]) {
+    if notes.iter().all(|note| note.text.trim().is_empty()) {
+        return;
+    }
+    for card in &mut plan.cards {
+        let Some(note) = notes
+            .iter()
+            .rev()
+            .find(|note| !note.text.trim().is_empty() && channel_note_matches(note, card))
+        else {
+            continue;
+        };
+        let block = slack_bullets(note.text.trim());
+        for message in &mut card.messages {
+            let append = |text: &str| format!("{}\n\n{block}\n", text.trim_end());
+            message.text = append(&message.text);
+            message.wire_text = append(&message.wire_text);
+        }
+    }
+}
+
+/// Whether `note` names `card`'s channel. The channel id may be bare (`C…`)
+/// or qualified as the MCP preview shows it (`<workspace>/C…`).
+fn channel_note_matches(note: &ChannelNote, card: &batch::ChannelCard) -> bool {
+    let raw = note.channel_id.trim();
+    let (prefix, id) = match raw.rsplit_once('/') {
+        Some((prefix, id)) => (prefix.trim(), id.trim()),
+        None => ("", raw),
+    };
+    if !id.eq_ignore_ascii_case(card.target.channel_id.trim()) {
+        return false;
+    }
+    let workspace = if note.workspace.trim().is_empty() {
+        prefix
+    } else {
+        note.workspace.trim()
+    };
+    workspace.is_empty()
+        || workspace.eq_ignore_ascii_case(card.target.workspace.trim())
+        || card
+            .target
+            .team_id
+            .as_deref()
+            .is_some_and(|team| workspace.eq_ignore_ascii_case(team.trim()))
 }
 
 /// The note block for a message, or `None` when none of its pull requests have one.
@@ -1691,7 +1769,8 @@ fn preview_dto(
         prs.iter()
             .filter(|pr| {
                 pr.checks == pr_nexus_core::domain::ChecksState::Pending
-                    && request.allow_pending.contains(&pr.id.0)
+                    && (request.allow_pending.contains(&pr.id.0)
+                        || (request.include_pending && !request.exclude_pending.contains(&pr.id.0)))
                     && sent.contains(&pr.id.0)
             })
             .map(crate::slack::pending_warning),
@@ -1822,9 +1901,71 @@ fn pr_dto_by_id(prs: &[PullRequest], id: PrId, title: &str) -> BulkPr {
 #[cfg(test)]
 mod draft_tests {
     use super::{
-        BEHIND_REASON, BumpNote, DRAFT_REASON, note_block, pending_only, slack_skip_detail,
-        soften_cached_block, without_pending_checks,
+        BEHIND_REASON, BumpNote, ChannelNote, DRAFT_REASON, apply_channel_notes, note_block,
+        pending_only, slack_skip_detail, soften_cached_block, without_pending_checks,
     };
+    use pr_nexus_core::review::batch::{
+        BatchPlan, ChannelCard, MessagePlanKind, PlannedItem, PlannedMessage,
+    };
+    use pr_nexus_core::review::lifecycle::Target;
+
+    fn card(channel_id: &str, texts: &[&str]) -> ChannelCard {
+        ChannelCard {
+            target: Target {
+                workspace: "acme".into(),
+                team_id: None,
+                channel_id: channel_id.into(),
+                channel_name: channel_id.to_lowercase(),
+            },
+            messages: texts
+                .iter()
+                .map(|text| PlannedMessage {
+                    kind: MessagePlanKind::Request,
+                    items: Vec::<PlannedItem>::new(),
+                    text: (*text).into(),
+                    wire_text: (*text).into(),
+                })
+                .collect(),
+            warnings: Vec::new(),
+            single_top_level: false,
+            can_switch: false,
+        }
+    }
+
+    #[test]
+    fn a_channel_note_is_appended_to_that_card_only() {
+        let mut plan = BatchPlan {
+            cards: vec![
+                card("C0ACME0001", &["Hello team\nThanks!\n", "Bump\n"]),
+                card("C0ACME0002", &["Hello team\nThanks!\n"]),
+            ],
+            skipped: Vec::new(),
+        };
+        let before = plan.cards[1].fingerprint();
+        let notes = vec![
+            ChannelNote {
+                workspace: "ACME".into(),
+                channel_id: "c0acme0001".into(),
+                text: "  Please look before Friday\n- the cache  ".into(),
+            },
+            ChannelNote {
+                workspace: "acme".into(),
+                channel_id: "C0ACME0002".into(),
+                text: "   ".into(),
+            },
+        ];
+        apply_channel_notes(&mut plan, &notes);
+        let expected = "Hello team\nThanks!\n\nPlease look before Friday\n\n• the cache\n";
+        assert_eq!(plan.cards[0].messages[0].text, expected);
+        assert_eq!(plan.cards[0].messages[0].wire_text, expected);
+        assert_eq!(
+            plan.cards[0].messages[1].text,
+            "Bump\n\nPlease look before Friday\n\n• the cache\n"
+        );
+        assert_eq!(plan.cards[1].messages[0].text, "Hello team\nThanks!\n");
+        assert_eq!(plan.cards[1].fingerprint(), before);
+        assert_ne!(plan.cards[0].fingerprint(), plan.cards[1].fingerprint());
+    }
 
     #[test]
     fn pending_checks_are_told_apart_from_every_other_reason() {

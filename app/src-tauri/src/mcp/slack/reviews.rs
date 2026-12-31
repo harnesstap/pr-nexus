@@ -78,6 +78,22 @@ pub struct RequestReviewsArgs {
     /// Return the messages without sending anything.
     #[serde(default)]
     pub preview: bool,
+    /// Optional note per channel, appended after a blank line to that
+    /// channel's messages.
+    #[serde(default)]
+    pub channel_notes: Vec<ChannelNoteArg>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelNoteArg {
+    /// Channel id, bare (`C…`) or as the preview shows it.
+    pub channel_id: String,
+    /// Workspace, if the channel id exists in several.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// The note.
+    pub text: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -191,8 +207,21 @@ fn request_reviews(state: &AppState, arguments: JsonObject) -> Result<Value, App
         channel_moves: Vec::new(),
         skipped_channels: Vec::new(),
         notes: Vec::new(),
+        channel_notes: args
+            .channel_notes
+            .iter()
+            .map(|note| bulk::ChannelNote {
+                workspace: note.workspace.clone().unwrap_or_default(),
+                channel_id: note.channel_id.clone(),
+                text: note.text.clone(),
+            })
+            .collect(),
         mark_ready: false,
         allow_pending: Vec::new(),
+        // Agents keep the previous default: a PR held only by running checks
+        // stays skipped.
+        include_pending: false,
+        exclude_pending: Vec::new(),
     };
     let mut preview = bulk::preview(state, &request)?;
     let mut skipped = skips(&preview);
