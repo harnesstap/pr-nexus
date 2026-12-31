@@ -552,6 +552,10 @@ test("code-owner teams not yet requested show as pending reviewers", () => {
     ["acme/docs"],
   );
   expect(seats.map((seat) => seat.login)).toEqual(["acme/api"]);
+  // Another owner on the same line approved, so this team owes nothing.
+  const line = { id: "g", pattern: "*", teams: ["acme/api", "acme/docs"], users: [], satisfied: true };
+  expect(requiredSeats([], ["acme/api"], ["acme/docs"], [line])).toEqual([]);
+  expect(requiredSeats([], ["acme/api"], [], [{ ...line, satisfied: false }])).toHaveLength(1);
   const groups = peopleGroups(mockOverview({ reviewers: [] }), seats);
   expect(groups[0]).toMatchObject({ key: "reviewers" });
   expect(personLine(groups[0].people[0])).toBe("acme/api · Code owner · waiting");

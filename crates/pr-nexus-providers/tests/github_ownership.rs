@@ -249,6 +249,7 @@ fn a_rate_limited_rules_call_stops_inputs() {
             reviews: Vec::new(),
         },
         viewer_is_admin: false,
+        base_requires_code_owner_reviews: None,
     };
     assert!(matches!(
         client.ownership_inputs(&pr(), &probe),

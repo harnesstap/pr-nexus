@@ -64,7 +64,7 @@ const OVERVIEW: &str = r#"{"data":{
     "rebaseMergeAllowed":true,
     "pullRequest":{
       "state":"OPEN","updatedAt":"2026-10-26T12:00:00Z","isDraft":false,"baseRefName":"main","headRefName":"latch",
-      "headRefOid":"h1","baseRefOid":"b1","headRepositoryOwner":{"login":"alice"},
+      "headRefOid":"h1","baseRefOid":"b1","baseRef":{"refUpdateRule":{"requiredApprovingReviewCount":3}},"headRepositoryOwner":{"login":"alice"},
       "mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","reviewDecision":"REVIEW_REQUIRED",
       "viewerCanMergeAsAdmin":false,"viewerCanEnableAutoMerge":true,"viewerCanDisableAutoMerge":false,"viewerCanClose":true,
       "autoMergeRequest":null,
@@ -213,7 +213,8 @@ fn overview_reads_checks_comments_people_and_merge_rights() {
     );
     assert!(overview.checks[0].required);
     assert_eq!(overview.approvals, 1);
-    assert_eq!(overview.required_approvals, Some(2));
+    // The ruleset says 2; the base ref reveals a stricter classic protection.
+    assert_eq!(overview.required_approvals, Some(3));
     assert_eq!(overview.reviewers.len(), 2);
     assert_eq!(overview.reviewers[1].person.kind, PersonKind::Team);
     assert_eq!(overview.reviewers[1].person.login, "acme/core");

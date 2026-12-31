@@ -36,6 +36,8 @@ struct Fake {
     wait_for_overlap: bool,
     peak_members: AtomicU32,
     codeowners: Option<String>,
+    /// What the base ref's update rule says about code owners.
+    base_requires_code_owners: Option<bool>,
 }
 
 impl Fake {
@@ -60,6 +62,7 @@ impl Fake {
             wait_for_overlap: false,
             peak_members: AtomicU32::new(0),
             codeowners: None,
+            base_requires_code_owners: None,
         }
     }
 }
@@ -119,6 +122,7 @@ impl VcsProvider for Fake {
                 reviews: self.reviews.clone(),
             },
             viewer_is_admin: false,
+            base_requires_code_owner_reviews: self.base_requires_code_owners,
         })
     }
     fn ownership_inputs(
@@ -307,6 +311,75 @@ fn unknown_protection_without_rules_is_unknown_never_false() {
     let report = resolve(&store, &fake, &pr, true, now()).unwrap();
     assert_eq!(report.decision.codeowners_required, Tri::Unknown);
     assert_eq!(report.code_owner_review_pending, None);
+}
+
+#[test]
+fn the_base_ref_rule_reveals_a_protection_hidden_from_non_admins() {
+    let (_dir, store, pr) = seed();
+    let mut fake = Fake::new();
+    fake.rules = Some(false);
+    fake.base_requires_code_owners = Some(true);
+    let report = resolve(&store, &fake, &pr, true, now()).unwrap();
+    assert_eq!(report.decision.codeowners_required, Tri::True);
+    assert_eq!(report.code_owner_review_pending, Some(true));
+    assert_eq!(
+        report.decision.mandatory_teams,
+        vec![TeamRef {
+            org: "acme".into(),
+            slug: "core".into(),
+        }]
+    );
+}
+
+#[test]
+fn a_base_ref_rule_without_code_owners_proves_nothing() {
+    let (_dir, store, pr) = seed();
+    let mut fake = Fake::new();
+    fake.rules = Some(false);
+    fake.base_requires_code_owners = Some(false);
+    let report = resolve(&store, &fake, &pr, true, now()).unwrap();
+    assert_eq!(report.decision.codeowners_required, Tri::Unknown);
+    assert_eq!(report.code_owner_review_pending, None);
+}
+
+#[test]
+fn one_approval_covers_every_team_on_the_same_line() {
+    let (_dir, store, pr) = seed();
+    let mut fake = Fake::new();
+    fake.codeowners = Some("* @acme/core @acme/infra\n".into());
+    fake.reviews = vec![approval("bob", &["core"])];
+    fake.members = || {
+        Ok(TeamMembers {
+            complete: true,
+            logins: Vec::new(),
+        })
+    };
+    let report = resolve(&store, &fake, &pr, true, now()).unwrap();
+    assert!(report.owner_groups[0].satisfied);
+    assert_eq!(report.code_owner_review_pending, Some(false));
+}
+
+#[test]
+fn a_probe_cached_before_the_base_ref_rule_still_reads() {
+    let mut value = serde_json::to_value(OwnershipProbe {
+        head_sha: "h1".into(),
+        base_ref: "main".into(),
+        codeowners: None,
+        reviews: ReviewBundle {
+            fetched: true,
+            complete: true,
+            reviews: Vec::new(),
+        },
+        viewer_is_admin: false,
+        base_requires_code_owner_reviews: Some(true),
+    })
+    .unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("base_requires_code_owner_reviews");
+    let probe: OwnershipProbe = serde_json::from_value(value).unwrap();
+    assert_eq!(probe.base_requires_code_owner_reviews, None);
 }
 
 #[test]

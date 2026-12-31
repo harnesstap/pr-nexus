@@ -15,6 +15,11 @@ query PullRequestOverview($owner: String!, $name: String!, $number: Int!) {
       headRefName
       headRefOid
       baseRefOid
+      baseRef {
+        refUpdateRule {
+          requiredApprovingReviewCount
+        }
+      }
       headRepositoryOwner { login }
       mergeable
       mergeStateStatus

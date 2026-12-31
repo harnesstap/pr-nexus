@@ -288,6 +288,11 @@ pub struct OwnershipProbe {
     /// The viewer has admin permission on the repository. Only then does a
     /// 404 from classic protection mean "no protection".
     pub viewer_is_admin: bool,
+    /// `baseRef.refUpdateRule.requiresCodeOwnerReviews`, readable without admin.
+    /// Only `Some(true)` is evidence: GitHub answers null or false for some
+    /// viewers and rulesets while a review is still required.
+    #[serde(default)]
+    pub base_requires_code_owner_reviews: Option<bool>,
 }
 
 /// Classic branch protection: `required_pull_request_reviews` on the base.

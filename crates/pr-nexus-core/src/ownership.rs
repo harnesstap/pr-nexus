@@ -220,11 +220,11 @@ pub fn build_report(
     // pending code-owner review that the final readiness needs.
     let provisional = decide_readiness_with(&snapshot, blocked_review_required_is_ready);
     let first = decide(pr, probe, inputs, &catalog, membership, &provisional);
-    let pending = code_owner_review_pending(&first, &catalog);
+    let owner_groups = marked_owner_groups(pr, probe, &inputs.files, &first.approved_teams);
+    let pending = code_owner_review_pending(&first, &owner_groups);
     snapshot.code_owner_review_pending = pending;
     let readiness = decide_readiness_with(&snapshot, blocked_review_required_is_ready);
     let decision = decide(pr, probe, inputs, &catalog, membership, &readiness);
-    let owner_groups = marked_owner_groups(pr, probe, &inputs.files, &decision.approved_teams);
 
     OwnershipReport {
         readiness,
@@ -306,13 +306,21 @@ fn decide(
     };
     // §6: a 403, or a 404 the viewer cannot interpret, is Unknown and never False.
     // `protection_present` stays true so `codeowners_required` cannot infer absence.
+    // The base ref's update rule is readable without admin, but only a "yes" from
+    // it is evidence, so a "no" leaves the requirement unknown.
     let (protection_fetched, protection_present, require_code_owner_reviews) =
         match &inputs.protection {
             ClassicProtection::Present {
                 require_code_owner_reviews,
             } => (true, true, Some(*require_code_owner_reviews)),
             ClassicProtection::Absent => (true, false, None),
-            ClassicProtection::Unknown { .. } => (false, true, None),
+            ClassicProtection::Unknown { .. } => (
+                false,
+                true,
+                probe
+                    .base_requires_code_owner_reviews
+                    .filter(|required| *required),
+            ),
         };
     let query = OwnerQuery {
         readiness: Some(GivenReadiness {
@@ -349,31 +357,32 @@ fn decide(
     )
 }
 
-/// Whether a code-owner team still has to approve.
+/// Whether a code owner still has to approve.
 ///
-/// `None` when the requirement is unknown, or when the only teams left are
-/// ones whose approval could not be attributed.
-pub fn code_owner_review_pending(decision: &OwnerDecision, catalog: &OwnerCatalog) -> Option<bool> {
+/// GitHub asks for one approval per matched CODEOWNERS line, from any owner on
+/// it, so this counts groups and not teams. `None` when the requirement is
+/// unknown, or when every group left has a team whose approval could not be
+/// attributed.
+pub fn code_owner_review_pending(decision: &OwnerDecision, groups: &[MarkedGroup]) -> Option<bool> {
     match decision.codeowners_required {
         Tri::False => Some(false),
         Tri::Unknown => None,
         Tri::True => {
-            let uncertain: Vec<&TeamRef> = decision
-                .review_attribution_unknown
-                .iter()
-                .map(|gap| &gap.team)
-                .collect();
-            let left: Vec<&TeamRef> = catalog
-                .coverage_teams
-                .iter()
-                .filter(|team| !decision.approved_teams.contains(team))
-                .collect();
-            if left.iter().any(|team| !uncertain.contains(team)) {
-                Some(true)
-            } else if left.is_empty() {
+            let uncertain = |marked: &&MarkedGroup| {
+                marked.group.teams.iter().any(|team| {
+                    decision
+                        .review_attribution_unknown
+                        .iter()
+                        .any(|gap| gap.team == *team)
+                })
+            };
+            let left: Vec<&MarkedGroup> = groups.iter().filter(|group| !group.satisfied).collect();
+            if left.is_empty() {
                 Some(false)
-            } else {
+            } else if left.iter().all(uncertain) {
                 None
+            } else {
+                Some(true)
             }
         }
     }

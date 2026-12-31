@@ -92,6 +92,9 @@ pub(crate) fn parse_probe(body: &Value) -> Result<OwnershipProbe, ProviderError>
             reviews: records,
         },
         viewer_is_admin: repo.get("viewerPermission").and_then(Value::as_str) == Some("ADMIN"),
+        base_requires_code_owner_reviews: pull
+            .pointer("/baseRef/refUpdateRule/requiresCodeOwnerReviews")
+            .and_then(Value::as_bool),
     })
 }
 
@@ -368,6 +371,7 @@ mod tests {
             "pullRequest": {
                 "headRefOid": "h1",
                 "baseRefName": "main",
+                "baseRef": {"refUpdateRule": {"requiresCodeOwnerReviews": true}},
                 "latestOpinionatedReviews": {
                     "pageInfo": {"hasNextPage": false},
                     "nodes": [{
@@ -387,6 +391,7 @@ mod tests {
             ("CODEOWNERS", "abc")
         );
         assert!(!probe.viewer_is_admin);
+        assert_eq!(probe.base_requires_code_owner_reviews, Some(true));
         assert!(probe.reviews.fetched && probe.reviews.complete);
         assert_eq!(probe.reviews.reviews[0].on_behalf_of[0].slug, "core");
     }
