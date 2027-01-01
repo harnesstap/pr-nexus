@@ -1,3 +1,0 @@
-kind: Fixed
-body: "Approvals: a pull request still waiting for a code owner no longer shows as fully approved (2/1). The count now includes the code-owner approvals still missing (2/3), or shows 2/? when GitHub requires another review without saying how many. The code-owner requirement is also detected on branches whose protection only admins can read."
-time: 2026-12-30T08:00:57Z

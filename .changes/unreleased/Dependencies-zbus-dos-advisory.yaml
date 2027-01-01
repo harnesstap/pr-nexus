@@ -1,3 +1,0 @@
-kind: Dependencies
-body: "Bump zbus to 5.19.1 and 6.9.0 for the D-Bus denial of service advisory (RUSTSEC-2026-0724), and field-offset from 0.3.6 (yanked) to 0.3.8, so cargo deny passes."
-time: 2026-12-29T22:33:45Z

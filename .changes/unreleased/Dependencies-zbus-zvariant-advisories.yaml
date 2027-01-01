@@ -1,3 +1,0 @@
-kind: Dependencies
-body: "Bump zbus to 5.19.2 and 6.10.0 and zvariant to 5.15.2 for the D-Bus denial of service and panic advisories (RUSTSEC-2026-0740 and RUSTSEC-2026-0741), so cargo deny passes."
-time: 2026-12-31T09:28:28Z

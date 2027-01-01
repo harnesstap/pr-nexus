@@ -1,3 +1,0 @@
-kind: Fixed
-body: "Request review on Slack: when one team approved and the team still to review has no Slack channel mapped, the dialog now names that team and says how to add its channel, instead of showing an empty field with no explanation."
-time: 2026-12-29T09:35:48Z

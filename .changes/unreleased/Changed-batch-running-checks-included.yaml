@@ -1,3 +1,0 @@
-kind: Changed
-body: "Request / bump on Slack (batch): a PR whose only blocker is checks still running is now included in its channel's message by default, with a Checks running badge and a Leave out link; a PR left out can be brought back with Add to message, which replaces Send anyway."
-time: 2026-12-31T12:40:00Z
